@@ -12,6 +12,7 @@ enum class EAreaLoadStep : uint8;
 
 class ADoorDevice;
 class AEntity;
+class ALight;
 class ALightGroupDevice;
 class ALogTerminal;
 class ANavMeshBoundsVolume;
@@ -445,6 +446,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Area|Dressing", meta = (ClampMin = "10.0", ClampMax = "200.0", Units = "cm"))
 	float DressTwinBendRadius = 40.f;
 
+	/**
+	 * Brief 38: the dead light fixtures along the ceilings of the closed corridors (SM_LampBar) and of the rooms (SM_LampPanel),
+	 * one every FixturePitchM along each leg (every third gap between the corridors' beams at 9 m), each midway between two
+	 * beams. 0 = none.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Area|Dressing", meta = (ClampMin = "0.0", ClampMax = "100.0", Units = "m"))
+	float FixturePitchM = 9.f;
+
 	/** SM_KitCatwalkFrame: from its pivot (the deck's underside) down to its lowest point, the tip of the triangle it makes (Brief 28: the pillars' tops). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Area|Dressing", meta = (ClampMin = "0.0", ClampMax = "1000.0", Units = "cm"))
 	float DressFrameTipDepth = 165.f;
@@ -689,6 +698,33 @@ public:
 	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Area|Dressing")
 	TArray<FTransform> DressTwinCables;
 
+	/** Brief 38: SM_LampBar, the dead fixtures along the closed corridors' ceilings (its mounting face on the ceiling's underside). */
+	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Area|Dressing")
+	TArray<FTransform> DressLampBars;
+
+	/** Brief 38: SM_LampPanel, the dead fixtures on the rooms' ceilings. */
+	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Area|Dressing")
+	TArray<FTransform> DressLampPanels;
+
+	/**
+	 * Brief 38: the fixture of a group's light in a closed corridor or a room (an ALightFixture spawned with its light): a
+	 * panel hanging at the light, at the planner's place and height, from a drop post up to the ceiling (PostCm). Look only:
+	 * its actor carries FixtureTag, not the generated actors' tag, so the layout hash and the validation do not see it.
+	 */
+	struct FGroupFixture
+	{
+		int32 Group = -1;
+		int32 Light = -1;
+		bool bBar = true;
+		FTransform Transform;
+		float SlideCm = 0.f;
+		float PostCm = 0.f;
+	};
+	TArray<FGroupFixture> GroupFixtures;
+
+	/** The tag of the groups' fixtures this generator spawns (removed with the area). */
+	static const FName FixtureTag;
+
 	// The backdrop's dressing (Brief 28), one array per mesh: the masses' modules (read by the backdrop graph), the levels'
 	// deck plates, curbs and frames and the pillars (read by the structure graph). Component tags "AreaDecor" and "Area<array>".
 
@@ -866,6 +902,9 @@ public:
 	 * bInTryNextSeeds, a seed that fails is followed by the next ones as at load. Ends with OnGenerationFinished.
 	 */
 	void Regenerate(int32 InSeed, bool bInTryNextSeeds);
+
+	/** Brief 38: spawns the fixture of the group's light (GroupFixtures), if it has one, and gives it its light. */
+	void SpawnGroupFixture(int32 Group, int32 LightIndex, ALight* Light);
 
 	/** Rebuilds the navmesh of the current content, then validates (tls.AreaBreak). Ends with OnGenerationFinished. */
 	void RevalidateAfterNavigationRebuild();

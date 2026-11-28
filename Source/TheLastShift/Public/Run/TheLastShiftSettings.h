@@ -1178,6 +1178,13 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
 	TSoftObjectPtr<UMaterialInterface> ScreenMaterial;
 
+	/**
+	 * Brief 38: the level of the light fixtures' lit plates (M_LampGlow: unlit, emissive, the light's colour times this): a
+	 * lit face, no pixel of it above 240 levels from 3 m. Read by ALightFixture alone, every frame (a change shows at once).
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability", meta = (ClampMin = "0.0", ClampMax = "20.0"))
+	float LampGlowLevel = 1.f;
+
 	/** Brief 26: the first payment at the twin AI's terminal, which wakes it and plays part 1. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Energy", meta = (ClampMin = "0", ClampMax = "99"))
 	int32 TwinAIWakeCost = 2;
@@ -1607,6 +1614,9 @@ public:
 
 	/** The screens' surface (loaded on first use), or null when none is set. */
 	static UMaterialInterface* GetScreenMaterial() { return Get()->ScreenMaterial.LoadSynchronous(); }
+
+	/** LampGlowLevel, clamped. */
+	static float GetLampGlowLevel() { return FMath::Clamp(Get()->LampGlowLevel, 0.f, 20.f); }
 
 	/** TwinAIWakeCost and TwinAIPartCost, clamped. */
 	static int32 GetTwinAIWakeCost() { return FMath::Clamp(Get()->TwinAIWakeCost, 0, 99); }

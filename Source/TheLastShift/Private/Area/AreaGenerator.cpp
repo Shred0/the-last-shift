@@ -18,6 +18,7 @@
 #include "Energy/LogTerminal.h"
 #include "Energy/PowerTerminal.h"
 #include "Energy/TwinAITerminal.h"
+#include "Look/LightFixture.h"
 #include "Engine/GameInstance.h"
 #include "Engine/PointLight.h"
 #include "Engine/SpotLight.h"
@@ -3418,6 +3419,343 @@ namespace AreaGen
 		}
 	}
 
+	// --- Brief 38: the light fixtures, look only, from the finished plan with no random draw ---
+
+	/** A rectangle on the plan: its centre, its own X axis (unit) and its half sizes along its X and Y. */
+	struct FPlanRect
+	{
+		FVector2D C = FVector2D::ZeroVector;
+		FVector2D AxisX = FVector2D(1.0, 0.0);
+		FVector2D Half = FVector2D::ZeroVector;
+		FVector2D AxisY() const { return FVector2D(-AxisX.Y, AxisX.X); }
+		void Corners(FVector2D Out[4]) const
+		{
+			const FVector2D X = AxisX * Half.X;
+			const FVector2D Y = AxisY() * Half.Y;
+			Out[0] = C - X - Y; Out[1] = C + X - Y; Out[2] = C + X + Y; Out[3] = C - X + Y;
+		}
+	};
+
+	/** True when A and B, each grown by Margin, overlap (separating axes). */
+	static bool PlanRectsOverlap(const FPlanRect& A, const FPlanRect& B, double Margin)
+	{
+		const FVector2D Axes[4] = { A.AxisX, A.AxisY(), B.AxisX, B.AxisY() };
+		const FVector2D D = B.C - A.C;
+		for (const FVector2D& Ax : Axes)
+		{
+			const double RA = A.Half.X * FMath::Abs(FVector2D::DotProduct(A.AxisX, Ax)) + A.Half.Y * FMath::Abs(FVector2D::DotProduct(A.AxisY(), Ax));
+			const double RB = B.Half.X * FMath::Abs(FVector2D::DotProduct(B.AxisX, Ax)) + B.Half.Y * FMath::Abs(FVector2D::DotProduct(B.AxisY(), Ax));
+			if (FMath::Abs(FVector2D::DotProduct(D, Ax)) > RA + RB + Margin)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** The plan rectangle a piece placed by T covers, from its local rectangle (centre and half sizes in its own X and Y). */
+	static FPlanRect PieceRect(const FTransform& T, const FVector2D& LocalCentre, const FVector2D& LocalHalf)
+	{
+		FPlanRect R;
+		const FVector X = T.GetUnitAxis(EAxis::X);
+		R.AxisX = FVector2D(X.X, X.Y).GetSafeNormal();
+		if (R.AxisX.IsNearlyZero())
+		{
+			R.AxisX = FVector2D(1.0, 0.0);
+		}
+		const FVector C = T.TransformPosition(FVector(LocalCentre.X, LocalCentre.Y, 0.0));
+		R.C = FVector2D(C.X, C.Y);
+		const FVector S = T.GetScale3D().GetAbs();
+		R.Half = FVector2D(LocalHalf.X * S.X, LocalHalf.Y * S.Y);
+		return R;
+	}
+
+	static FPlanRect BoxRect(const FBox& B)
+	{
+		FPlanRect R;
+		R.C = FVector2D(0.5 * (B.Min.X + B.Max.X), 0.5 * (B.Min.Y + B.Max.Y));
+		R.Half = FVector2D(0.5 * (B.Max.X - B.Min.X), 0.5 * (B.Max.Y - B.Min.Y));
+		return R;
+	}
+
+	struct FFixtureOut
+	{
+		TArray<FTransform> Bars, Panels;
+		TArray<AAreaGenerator::FGroupFixture> Groups;
+		FString Report;
+	};
+
+	/**
+	 * Dead fixtures along every closed corridor's ceiling (the bar, along the corridor's centreline) and on every room's
+	 * ceiling (the panel, in rows across the room), one every FixturePitchM along each leg (every third gap between the
+	 * beams at the default 9 m), each midway between two beams, its mounting face on the ceiling's underside; none on
+	 * catwalks, halls or gates, none in the exit corridor past the exit's trigger; each clear of the beams, the gates'
+	 * frames, the walls and their conduits, the pillars and the twin AI's conduits and cables, and wholly under a dressed
+	 * ceiling. Then a hanging panel at each light of a group of lights in a corridor or a room (at the light, its post up to
+	 * the ceiling), and the pitch's fixtures nearer than half a pitch to such a light are dropped.
+	 * Look only: the plan, the layout hash and everything placed do not change.
+	 */
+	static void BuildFixtures(const AAreaGenerator& G, const FPlan& Plan, const FGeometryPlan& Geo, const FDressing& D, const FBuilder& B, FFixtureOut& Out)
+	{
+		const double Pitch = FMath::Max(0.0, static_cast<double>(G.FixturePitchM)) * 100.0;
+		const double BeamSpacing = G.DressBeamSpacing;
+		const double CeilingZ = G.WallHeight;
+		const FVector2D BarHalf(60.0, 10.0);
+		const FVector2D PanelHalf(30.0, 30.0);
+		constexpr double BeamMargin = 3.0, FrameMargin = 100.0, WallMargin = 30.0, PillarMargin = 30.0, TwinClear = 150.0;
+
+		// What a fixture must stay clear of.
+		TArray<FPlanRect> Beams, Frames, Walls, Pillars, Conduits;
+		for (const FTransform& T : D.Beams)
+		{
+			Beams.Add(PieceRect(T, FVector2D::ZeroVector, FVector2D(12.0, 0.5 * G.DressBeamLength)));
+		}
+		const FVector2D FrameSize = G.DressGateFrameSize.ComponentMax(FVector2D(1.0, 1.0));
+		for (const FTransform& T : D.GateFrames)
+		{
+			Frames.Add(PieceRect(T, FVector2D::ZeroVector, FVector2D(0.5 * G.DressGateFrameDepth, 0.5 * FrameSize.X)));
+		}
+		for (const FTransform& T : D.Conduits)
+		{
+			Conduits.Add(PieceRect(T, FVector2D(0.5 * G.DressConduitDepth, 0.0), FVector2D(0.5 * G.DressConduitDepth, 0.5 * G.DressConduitLength)));
+		}
+		for (const FBox& Box : Geo.Walls)
+		{
+			Walls.Add(BoxRect(Box));
+		}
+		for (const FBox& Box : Geo.Pillars)
+		{
+			Pillars.Add(BoxRect(Box));
+		}
+		TArray<FVector2D> TwinPieces;
+		for (const TArray<FTransform>* Pieces : { &G.DressTwinConduits, &G.DressTwinBends, &G.DressTwinCables })
+		{
+			for (const FTransform& T : *Pieces)
+			{
+				TwinPieces.Add(FVector2D(T.GetLocation()));
+			}
+		}
+		TArray<FBox2D> Ceilings;
+		for (int32 I = 0; I < Geo.Ceilings.Num(); ++I)
+		{
+			if (D.CeilingHidden.IsValidIndex(I) && D.CeilingHidden[I])
+			{
+				Ceilings.Add(FBox2D(FVector2D(Geo.Ceilings[I].Min), FVector2D(Geo.Ceilings[I].Max)));
+			}
+		}
+		const int32 ExitSeg = B.WayOut.CorridorSegment;
+		auto UnderCeiling = [&Ceilings](const FVector2D& P)
+		{
+			for (const FBox2D& C : Ceilings)
+			{
+				if (P.X >= C.Min.X - 0.5 && P.X <= C.Max.X + 0.5 && P.Y >= C.Min.Y - 0.5 && P.Y <= C.Max.Y + 0.5)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+		// The fixture's footprint at P along Axis is clear and wholly under a dressed ceiling.
+		auto Clear = [&](const FVector2D& P, const FVector2D& Axis, bool bBar, int32 Segment)
+		{
+			FPlanRect R;
+			R.C = P;
+			R.AxisX = Axis;
+			R.Half = bBar ? BarHalf : PanelHalf;
+			FVector2D Corner[4];
+			R.Corners(Corner);
+			for (const FVector2D& K : Corner)
+			{
+				if (!UnderCeiling(K))
+				{
+					return false;
+				}
+			}
+			for (const FPlanRect& O : Beams) { if (PlanRectsOverlap(R, O, BeamMargin)) { return false; } }
+			for (const FPlanRect& O : Frames) { if (PlanRectsOverlap(R, O, FrameMargin)) { return false; } }
+			for (const FPlanRect& O : Walls) { if (PlanRectsOverlap(R, O, WallMargin)) { return false; } }
+			for (const FPlanRect& O : Conduits) { if (PlanRectsOverlap(R, O, WallMargin)) { return false; } }
+			for (const FPlanRect& O : Pillars) { if (PlanRectsOverlap(R, O, PillarMargin)) { return false; } }
+			for (const FVector2D& T : TwinPieces) { if (FVector2D::Distance(T, P) < TwinClear) { return false; } }
+			// The exit corridor: only before its trigger, its far side included.
+			if (Segment == ExitSeg && ExitSeg >= 0)
+			{
+				const double Along = FVector2D::DotProduct(P - B.WayOut.ExitPos, B.WayOut.ExitDir.GetSafeNormal());
+				if (Along > -(R.Half.X + 100.0))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		auto Place = [&](const FVector2D& P, const FVector2D& Axis)
+		{
+			const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Axis.Y, Axis.X));
+			return FTransform(FRotator(0.0, Yaw, 0.0), FVector(P.X, P.Y, CeilingZ));
+		};
+
+		// The groups' lights first: their fixtures, then the pitch's keep half a pitch from them.
+		TArray<FVector2D> GroupLights;
+		int32 GroupLightCount = 0, GroupBars = 0, GroupPanels = 0;
+		double LargestSlide = 0.0;
+		FString NoFixture;
+		for (int32 I = 0; I < B.LightPlacements.Num(); ++I)
+		{
+			const FBuilder::FLightPlacement& L = B.LightPlacements[I];
+			const FSeg* Seg = Plan.Segs.IsValidIndex(L.Segment) ? &Plan.Segs[L.Segment] : nullptr;
+			const bool bCorridor = Seg && Seg->Type == EAreaSegmentType::Corridor;
+			const bool bRoom = Seg && Seg->Type == EAreaSegmentType::Room;
+			for (int32 K = 0; K < L.Lights.Num(); ++K)
+			{
+				++GroupLightCount;
+				const FVector2D P = L.Lights[K];
+				GroupLights.Add(P);
+				const FLeg* Leg = nullptr;
+				double Best = TNumericLimits<double>::Max();
+				if (Seg)
+				{
+					for (const FLeg& Candidate : Seg->Legs)
+					{
+						const double Dist = DistToBox(P, Candidate.Rect);
+						if (Dist < Best)
+						{
+							Best = Dist;
+							Leg = &Candidate;
+						}
+					}
+				}
+				// The hanging panel at the light (Brief 38's follow-up): the light keeps the planner's place and height, the panel
+				// hangs at it (the light 2.5 cm behind its plate, which stands 6.5 cm under the panel's top) from a drop post up to
+				// the ceiling's underside. The post (SM_KitCornerPost, 20 x 20 cm) crosses no beam and stands under a dressed
+				// ceiling; the panel keeps clear of the walls, the pillars, the gates' frames and the twin AI's conduits; the post is
+				// at most 6 m long and the panel's lowest point at least 2.3 m over the floor.
+				bool bPlaced = false;
+				const double PanelTop = G.LightHeight + 4.0;
+				const double PostCm = CeilingZ - PanelTop;
+				FString Why;
+				if (!(bCorridor || bRoom) || !Leg || !IsDressedSegment(Plan, L.Segment))
+				{
+					Why = TEXT("not in a closed corridor or room");
+				}
+				else if (PostCm <= 0.0 || PostCm > 600.0)
+				{
+					Why = FString::Printf(TEXT("a post of %.0f cm"), PostCm);
+				}
+				else if (PanelTop - 8.0 < 230.0)
+				{
+					Why = FString::Printf(TEXT("the panel %.0f cm over the floor"), PanelTop - 8.0);
+				}
+				else
+				{
+					FPlanRect PanelR;
+					PanelR.C = P;
+					PanelR.Half = PanelHalf;
+					FPlanRect PostR;
+					PostR.C = P;
+					PostR.Half = FVector2D(10.0, 10.0);
+					FVector2D Corner[4];
+					PostR.Corners(Corner);
+					bool bOk = UnderCeiling(Corner[0]) && UnderCeiling(Corner[1]) && UnderCeiling(Corner[2]) && UnderCeiling(Corner[3]);
+					for (const FPlanRect& O : Beams) { bOk &= !PlanRectsOverlap(PostR, O, BeamMargin); }
+					for (const FPlanRect& O : Frames) { bOk &= !PlanRectsOverlap(PanelR, O, FrameMargin); }
+					for (const FPlanRect& O : Walls) { bOk &= !PlanRectsOverlap(PanelR, O, WallMargin); }
+					for (const FPlanRect& O : Pillars) { bOk &= !PlanRectsOverlap(PanelR, O, PillarMargin); }
+					for (const FVector2D& T : TwinPieces) { bOk &= FVector2D::Distance(T, P) >= TwinClear; }
+					if (bOk)
+					{
+						AAreaGenerator::FGroupFixture F;
+						F.Group = I;
+						F.Light = K;
+						F.bBar = false;
+						F.Transform = FTransform(FRotator(0.0, FMath::RadiansToDegrees(FMath::Atan2(DirV(Leg->Dir).Y, DirV(Leg->Dir).X)), 0.0), FVector(P.X, P.Y, PanelTop));
+						F.PostCm = static_cast<float>(PostCm);
+						Out.Groups.Add(F);
+						LargestSlide = FMath::Max(LargestSlide, PostCm);
+						++GroupPanels;
+						bPlaced = true;
+					}
+					else
+					{
+						Why = TEXT("its post or panel meets a beam, a wall, a pillar, a frame or the twin AI's conduits");
+					}
+				}
+				if (!bPlaced)
+				{
+					NoFixture += FString::Printf(TEXT("%sgroup %d light %d in segment %d (%s): %s"), NoFixture.IsEmpty() ? TEXT("") : TEXT(", "), I, K, L.Segment,
+						Seg ? LexToString(Seg->Type) : TEXT("none"), *Why);
+				}
+			}
+		}
+
+		int32 Dropped = 0, NotClear = 0;
+		TArray<FVector2D> Placed;
+		for (int32 S = 0; S < Plan.Segs.Num() && Pitch > 0.0; ++S)
+		{
+			const FSeg& Seg = Plan.Segs[S];
+			const bool bCorridor = Seg.Type == EAreaSegmentType::Corridor;
+			if ((!bCorridor && Seg.Type != EAreaSegmentType::Room) || !Seg.bClosed || !IsDressedSegment(Plan, S))
+			{
+				continue;
+			}
+			for (const FLeg& Leg : Seg.Legs)
+			{
+				const FVector2D F = DirV(Leg.Dir);
+				const FVector2D Lft = DirV(LeftOf(Leg.Dir));
+				// Across: the corridor's centreline, or rows across the room's rectangle a pitch apart.
+				TArray<double> Lats;
+				if (bCorridor)
+				{
+					Lats.Add(0.0);
+				}
+				else
+				{
+					const double D0 = FVector2D::DotProduct(Leg.Rect.Min - Leg.Start, Lft);
+					const double D1 = FVector2D::DotProduct(Leg.Rect.Max - Leg.Start, Lft);
+					const double Lat0 = FMath::Min(D0, D1);
+					const double Width = FMath::Abs(D1 - D0);
+					const int32 N = FMath::Max(1, FMath::RoundToInt(Width / Pitch));
+					for (int32 K = 0; K < N; ++K)
+					{
+						Lats.Add(Lat0 + (K + 0.5) * Width / N);
+					}
+				}
+				// Along: midway between two beams, every third gap (the pitch over the beams' spacing), from the leg's start.
+				const int32 Gaps = BeamSpacing > 0.0 ? FMath::Max(1, FMath::RoundToInt(Pitch / BeamSpacing)) : 1;
+				const double First = BeamSpacing > 0.0 ? 1.5 * BeamSpacing : 0.5 * Pitch;
+				const double Step = BeamSpacing > 0.0 ? Gaps * BeamSpacing : Pitch;
+				for (double Along = First; Along <= Leg.Length - 150.0; Along += Step)
+				{
+					for (const double Lat : Lats)
+					{
+						const FVector2D P = Leg.Start + F * Along + Lft * Lat;
+						bool bTwice = false, bNearGroup = false;
+						for (const FVector2D& Q : Placed) { bTwice |= FVector2D::Distance(P, Q) < 200.0; }
+						for (const FVector2D& Q : GroupLights) { bNearGroup |= FVector2D::Distance(P, Q) < 0.5 * Pitch; }
+						if (bTwice)
+						{
+							continue;
+						}
+						if (bNearGroup)
+						{
+							++Dropped;
+							continue;
+						}
+						if (!Clear(P, F, bCorridor, S))
+						{
+							++NotClear;
+							continue;
+						}
+						Placed.Add(P);
+						(bCorridor ? Out.Bars : Out.Panels).Add(Place(P, F));
+					}
+				}
+			}
+		}
+		Out.Report = FString::Printf(TEXT("fixtures: lamp bars %d, lamp panels %d at a pitch of %.1f m (%d dropped within half a pitch of a group's light, %d with no clear place); group fixtures %d of %d lights (hanging panels %d, %d on the ceiling, posts up to %.0f cm)%s%s"),
+			Out.Bars.Num(), Out.Panels.Num(), Pitch / 100.0, Dropped, NotClear, Out.Groups.Num(), GroupLightCount, GroupPanels, GroupBars, LargestSlide,
+			NoFixture.IsEmpty() ? TEXT("") : TEXT("; no fixture: "), *NoFixture);
+	}
+
 	static void BuildDecor(const AAreaGenerator& G, const FPlan& Plan, const FGeometryPlan& Geo, const FDressing& Dressing, const FAreaBackdropRecipe& R, FDecorOut& Out)
 	{
 		const double FT = G.FloorThickness;
@@ -4201,6 +4539,44 @@ bool AAreaGenerator::DoesPCGMatchPlan(FString& OutWhy) const
 	return Problems.Num() == 0;
 }
 
+const FName AAreaGenerator::FixtureTag(TEXT("AreaFixture"));
+
+void AAreaGenerator::SpawnGroupFixture(int32 Group, int32 LightIndex, ALight* Light)
+{
+	UWorld* World = GetWorld();
+	const FGroupFixture* F = GroupFixtures.FindByPredicate([Group, LightIndex](const FGroupFixture& X) { return X.Group == Group && X.Light == LightIndex; });
+	if (!World || !F || !Light)
+	{
+		return;
+	}
+	// Look only, like the dressing: its own tag, not the generated actors' (the layout hash and the validation read those).
+	FActorSpawnParameters Params;
+	Params.OverrideLevel = GetLevel();
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.bDeferConstruction = true;
+	if (!World->IsGameWorld())
+	{
+		Params.ObjectFlags |= RF_Transient;
+	}
+	ALightFixture* Fixture = World->SpawnActor<ALightFixture>(ALightFixture::StaticClass(), F->Transform, Params);
+	if (!Fixture)
+	{
+		return;
+	}
+	Fixture->Kind = F->bBar ? ELightFixtureKind::Bar : ELightFixtureKind::Panel;
+	Fixture->PostLength = F->PostCm;
+	Fixture->FinishSpawning(F->Transform);
+	Fixture->SetLight(Light);
+	Fixture->Tags.Add(FixtureTag);
+#if WITH_EDITOR
+	if (!World->IsGameWorld())
+	{
+		Fixture->SetActorLabel(FString::Printf(TEXT("Area_LightGroup%d_Fixture%d"), Group, LightIndex));
+		Fixture->SetFolderPath(FName(TEXT("Area/Lights")));
+	}
+#endif
+}
+
 // --- Clearing ---
 
 int32 AAreaGenerator::ClearArea()
@@ -4214,7 +4590,8 @@ int32 AAreaGenerator::ClearArea()
 	TArray<AActor*> ToRemove;
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
-		if (It->ActorHasTag(AAreaInfo::GeneratedTag) && It->GetLevel() == GetLevel())
+		// Brief 38: the groups' fixtures carry their own tag (they are look only: never in the layout hash).
+		if ((It->ActorHasTag(AAreaInfo::GeneratedTag) || It->ActorHasTag(FixtureTag)) && It->GetLevel() == GetLevel())
 		{
 			ToRemove.Add(*It);
 		}
@@ -4241,10 +4618,11 @@ int32 AAreaGenerator::ClearArea()
 	for (TArray<FTransform>* Plan : { &PlanFloors, &PlanWalls, &PlanCurbs, &PlanPillars, &PlanCeilings, &PlanBackdrop,
 		&PlanFloorsCollision, &PlanWallsCollision, &PlanCurbsCollision, &PlanPillarsCollision, &PlanCeilingsCollision,
 		&DressWallPanels, &DressFloorPlates, &DressCeilingPlates, &DressCornerPosts, &DressCeilingBeams, &DressConduits, &DressCurbs, &DressCatwalkFrames, &DressGateFrames,
-		&DressTwinConduits, &DressTwinBends, &DressTwinCables })
+		&DressTwinConduits, &DressTwinBends, &DressTwinCables, &DressLampBars, &DressLampPanels })
 	{
 		Plan->Reset();
 	}
+	GroupFixtures.Reset();
 	for (int32 Mesh = 0; Mesh < DecorMeshCount; ++Mesh)
 	{
 		MutableDecorArray(Mesh)->Reset();
@@ -5043,6 +5421,15 @@ bool AAreaGenerator::StartAttempt(int32 InSeed, FString& OutError)
 				LastDressingReport += TEXT("; ") + TwinReport;
 			}
 		}
+		// Brief 38: the light fixtures, after the twin AI's conduits and cables (they keep clear of them).
+		{
+			FFixtureOut Fixtures;
+			BuildFixtures(*this, Plan, Geometry, Dressing, Builder, Fixtures);
+			DressLampBars = MoveTemp(Fixtures.Bars);
+			DressLampPanels = MoveTemp(Fixtures.Panels);
+			GroupFixtures = MoveTemp(Fixtures.Groups);
+			LastDressingReport += TEXT("; ") + Fixtures.Report;
+		}
 		// The backdrop's dressing (Brief 28): the masses' modules, the levels of walkways, the pillars. Look only, from the
 		// finished plan with no random draw; each part has its switch and its values in the recipe (FAreaRecipe::Backdrop).
 		{
@@ -5230,6 +5617,7 @@ bool AAreaGenerator::StartAttempt(int32 InSeed, FString& OutError)
 					Component->SetCastShadows(false);
 				}
 				Device->Lights.Add(Light);
+				SpawnGroupFixture(I, K, Light);
 			}
 		}
 		if (Terminal)
