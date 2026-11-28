@@ -698,6 +698,54 @@ public:
 	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Area|Dressing")
 	TArray<FTransform> DressTwinCables;
 
+	/**
+	 * Brief 37: the twin AI's terminal's sockets (SM_TwinTerminal in its own frame: pivot at its base centre, front +X), where
+	 * the room's conduits and cables meet its body: the centre of a run's end there and the way a run leaves it. One owner:
+	 * the room's runs and tls.ExitCheck read them here.
+	 */
+	struct FTwinSocket
+	{
+		const TCHAR* Name = TEXT("");
+		bool bCable = false;
+		FVector Local = FVector::ZeroVector;
+		FVector Out = FVector::UpVector;
+	};
+	static TConstArrayView<FTwinSocket> GetTwinSockets();
+
+	/** Brief 37: what one end of a run of the twin AI's room meets. */
+	enum class ETwinRunEnd : uint8
+	{
+		Socket,
+		Wall,
+		Ceiling,
+		Floor,
+		Run
+	};
+
+	/** Brief 37: one run of the twin AI's room as laid (world space): its centreline's corners, start to end, and what each end meets. */
+	struct FTwinRun
+	{
+		FString Name;
+		bool bCable = false;
+		float Radius = 0.f;
+		TArray<FVector> Points;
+		ETwinRunEnd StartMeets = ETwinRunEnd::Wall;
+		ETwinRunEnd EndMeets = ETwinRunEnd::Wall;
+		/** GetTwinSockets() index of the socket its start meets (StartMeets Socket). */
+		int32 Socket = -1;
+		/** TwinRuns index of the run its start joins (StartMeets Run). */
+		int32 JoinsRun = -1;
+		/** How far its start stands from its socket's centre (cm): moved up out of the walked space. */
+		float SocketOffset = 0.f;
+	};
+	TArray<FTwinRun> TwinRuns;
+
+	/** Brief 37: fixtures the twin AI's runs moved or removed (the fixtures laid without the runs against those laid with them; 0 expected). */
+	int32 TwinFixturesMoved = 0;
+
+	/** Brief 37: the fixtures in the twin AI's room and its passage (the dressing's dead ones and the groups'), for the reports. */
+	FString TwinRoomFixtures;
+
 	/** Brief 38: SM_LampBar, the dead fixtures along the closed corridors' ceilings (its mounting face on the ceiling's underside). */
 	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Area|Dressing")
 	TArray<FTransform> DressLampBars;

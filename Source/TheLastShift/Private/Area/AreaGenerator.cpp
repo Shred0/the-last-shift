@@ -3283,30 +3283,52 @@ namespace AreaGen
 	}
 
 	/**
-	 * Brief 26: the conduits and cables of the twin AI's room, from the terminal's placement (Pos, facing Facing, its body's
-	 * box Body in its own space) and the room (Room: its rectangle; the walls' slab half a wall box behind its edges): two
-	 * conduits from the top of the body into the ceiling, two along the far wall from the body's sides into the side walls,
-	 * two along the floor from the base that turn down into the floor, bundles of cables from the top into the ceiling and
-	 * along the far wall into the side walls at two heights. Every run tiled by pieces of PieceLen scaled to fit (at most
-	 * x1.25 or x0.75). No random draw; look only.
+	 * Brief 37: the conduits and cables of the twin AI's room, from the terminal's placement (Pos, facing Facing, its body's
+	 * box Body in its own space), the room (Room: its rectangle; the walls' slab half a wall box behind its edges), its
+	 * doorway's half width (DoorHalf, centred on the room's axis) and the exit corridor's mouth (ExitMouth, on a side wall,
+	 * as wide). Runs cross the far wall, the side walls and the ceiling and converge on the terminal; every run that reaches
+	 * the terminal meets it at one of its sockets (AAreaGenerator::GetTwinSockets()), every other end goes into a wall, the
+	 * ceiling or the floor, or joins another run. Nothing on a wall or the ceiling stands in the walked space (over a floor,
+	 * up to WalkedHeight above it): only the floor runs lie low, on the floor. Each piece keeps FixtureClear (the light
+	 * fixtures' own rule) from every fixture in Fixtures (laid before the runs): the runs move no fixture. Every run tiled
+	 * by pieces of PieceLen scaled to fit; conduits turn on a bend piece, cables meet at a corner. No random draw; look only.
 	 */
 	static void BuildTwinDressing(const AAreaGenerator& G, const FVector2D& Pos, const FVector2D& Facing, const FBox& Body, const FBox2D& Room,
-		TArray<FTransform>& Conduits, TArray<FTransform>& Bends, TArray<FTransform>& Cables, FString& Report)
+		double DoorHalf, const FVector2D& ExitMouth, const TArray<FVector2D>& Fixtures, TArray<FTransform>& Conduits, TArray<FTransform>& Bends,
+		TArray<FTransform>& Cables, TArray<AAreaGenerator::FTwinRun>& Runs, FString& Report)
 	{
+		using EEnd = AAreaGenerator::ETwinRunEnd;
 		const double PieceLen = FMath::Max(10.0, static_cast<double>(G.DressTwinPieceLength));
 		const double BendR = FMath::Max(10.0, static_cast<double>(G.DressTwinBendRadius));
+		// SM_KitTwinConduit's and SM_KitTwinCable's radius (their meshes' half thickness).
+		constexpr double ConduitR = 15.0;
+		constexpr double CableR = 9.5;
+		// The walked space's height over a floor (what tls.Area.DressCheck measures) and the light fixtures' clearance from the
+		// twin AI's pieces (BuildFixtures' TwinClear).
+		constexpr double WalkedHeight = 220.0;
+		constexpr double FixtureClear = 150.0;
 		const double Top = G.WallHeight + G.FloorThickness * 0.5;  // into the ceiling's box
+		const double CeilZ = G.WallHeight;                         // the ceiling's underside
+		const double T = G.WallThickness;
 		const FVector Fwd(Facing.X, Facing.Y, 0.0);
 		const FVector Left(-Facing.Y, Facing.X, 0.0);
+		const FVector2D F2(Fwd.X, Fwd.Y);
+		const FVector2D L2(Left.X, Left.Y);
 		const FVector Origin(Pos.X, Pos.Y, 0.0);
-		auto World = [&](double X, double Y, double Z) { return Origin + Fwd * X + Left * Y + FVector(0.0, 0.0, Z); };
-		// How far the side walls' slab is from the body's centre line, along Left (the room is centred on it).
+		auto World = [&](const FVector& L) { return Origin + Fwd * L.X + Left * L.Y + FVector(0.0, 0.0, L.Z); };
+		// The room in the terminal's frame (X out of the far wall, Y to its left): its far wall's slab face is the body's back.
 		const FVector2D Centre = Room.GetCenter();
-		const double HalfRoom = 0.5 * FMath::Abs(FVector2D::DotProduct(Room.GetSize(), FVector2D(Left.X, Left.Y)));
-		const double OffCentre = FVector2D::DotProduct(Pos - Centre, FVector2D(Left.X, Left.Y));
-		const double SideSlab = HalfRoom + 0.5 * G.WallThickness;
+		const double HalfRoom = 0.5 * FMath::Abs(FVector2D::DotProduct(Room.GetSize(), L2));
+		const double Depth = FMath::Abs(FVector2D::DotProduct(Room.GetSize(), F2));
+		const double OffCentre = FVector2D::DotProduct(Pos - Centre, L2);
 		const double Back = Body.Min.X;
-		int32 Runs = 0;
+		const double FarEdge = Back + 0.5 * T;
+		const double NearSlab = FarEdge + Depth + 0.5 * T;
+		auto EdgeY = [&](double S) { return S * HalfRoom - OffCentre; };
+		auto SlabY = [&](double S) { return EdgeY(S) + S * 0.5 * T; };
+		const FVector2D MouthL(FVector2D::DotProduct(ExitMouth - Pos, F2), FVector2D::DotProduct(ExitMouth - Pos, L2));
+
+		int32 Straights = 0;
 		auto Tile = [&](TArray<FTransform>& Out, const FVector& A, const FVector& B)
 		{
 			const FVector D = B - A;
@@ -3315,7 +3337,7 @@ namespace AreaGen
 			{
 				return;
 			}
-			++Runs;
+			++Straights;
 			const int32 N = FMath::Max(1, FMath::RoundToInt(Len / PieceLen));
 			const FRotator Rot = D.GetSafeNormal().Rotation();
 			for (int32 K = 0; K < N; ++K)
@@ -3323,34 +3345,174 @@ namespace AreaGen
 				Out.Add(FTransform(Rot, A + D * (double(K) / N), FVector(Len / N / PieceLen, 1.0, 1.0)));
 			}
 		};
-		const double PipeX = Back + 30.0;  // the conduits' and cables' axis, in front of the wall
+		// A run along local corner points: straights between them; a conduit turns on a bend piece (SM_KitTwinConduitBend:
+		// from its +X to its +Z, BendR at its centreline), a cable's straights each run on a radius past the corner.
+		auto AddRun = [&](const FString& Name, bool bCable, const TArray<FVector>& Local, EEnd StartMeets, EEnd EndMeets, int32 Socket = -1,
+			int32 Joins = -1, double SocketOffset = 0.0) -> int32
+		{
+			AAreaGenerator::FTwinRun Run;
+			Run.Name = Name;
+			Run.bCable = bCable;
+			Run.Radius = static_cast<float>(bCable ? CableR : ConduitR);
+			for (const FVector& L : Local)
+			{
+				Run.Points.Add(World(L));
+			}
+			Run.StartMeets = StartMeets;
+			Run.EndMeets = EndMeets;
+			Run.Socket = Socket;
+			Run.JoinsRun = Joins;
+			Run.SocketOffset = static_cast<float>(SocketOffset);
+			const TArray<FVector>& P = Run.Points;
+			TArray<FTransform>& Out = bCable ? Cables : Conduits;
+			FVector From = P[0];
+			for (int32 I = 1; I < P.Num(); ++I)
+			{
+				const FVector A = (P[I] - P[I - 1]).GetSafeNormal();
+				if (I == P.Num() - 1)
+				{
+					Tile(Out, From, P[I]);
+					break;
+				}
+				const FVector B = (P[I + 1] - P[I]).GetSafeNormal();
+				if (bCable)
+				{
+					Tile(Out, From, P[I] + A * CableR);
+					From = P[I] - B * CableR;
+				}
+				else
+				{
+					Tile(Out, From, P[I] - A * BendR);
+					Bends.Add(FTransform(FMatrix(A, FVector::CrossProduct(B, A), B, P[I] - A * BendR)));
+					From = P[I] + B * BendR;
+				}
+			}
+			return Runs.Add(MoveTemp(Run));
+		};
+		const TConstArrayView<AAreaGenerator::FTwinSocket> Sockets = AAreaGenerator::GetTwinSockets();
+
+		// Heights: a conduit and a cable along the ceiling, just under it; the far wall's cable over the terminal, between its
+		// top and where the top conduit starts to turn; the side walls' conduit between the side conduit and that cable.
+		const double CeilConduitZ = CeilZ - ConduitR - 1.0;
+		const double CeilCableZ = CeilZ - CableR - 1.5;
+		const double WallCableX = FarEdge + CableR + 1.5;
+		// The ceiling trunks beside the doorway, on the wall beside it.
+		const double TrunkY = DoorHalf + 30.0;
+		const double CableTrunkY = TrunkY + ConduitR + 3.0 + CableR;
+		// The exit corridor's mouth: the side walls' risers stop short of its jamb nearer the far wall.
+		const double RiserX = MouthL.X - DoorHalf - ConduitR - 15.0;
+		int32 SocketRuns = 0;
+		double LargestOffset = 0.0;
 		for (const double S : { 1.0, -1.0 })
 		{
-			const double SideY = S * Body.Max.Y;
-			const double WallY = S * SideSlab - OffCentre;
-			// From the top into the ceiling.
-			Tile(Conduits, World(PipeX - 10.0, S * 0.3 * Body.Max.Y, Body.Max.Z), World(PipeX - 10.0, S * 0.3 * Body.Max.Y, Top));
-			// From the sides into the side walls, under the ceiling.
-			Tile(Conduits, World(PipeX, SideY, Body.Max.Z * 0.77), World(PipeX, WallY, Body.Max.Z * 0.77));
-			// Along the floor from the base, turning down into the floor.
-			const double FloorZ = 12.0;
-			const double Turn = SideY + S * 1.5 * PieceLen;
-			Tile(Conduits, World(PipeX, SideY, FloorZ), World(PipeX, Turn, FloorZ));
+			const TCHAR* SideName = S > 0.0 ? TEXT("left") : TEXT("right");
+			// 1. The top conduit: up from its socket, along the far wall under the ceiling to the doorway's side, then along the
+			// ceiling to the entrance wall beside the doorway.
+			int32 TopConduit = -1;
+			for (int32 I = 0; I < Sockets.Num() && TopConduit < 0; ++I)
 			{
-				// SM_KitTwinConduitBend turns from its +X to its +Z: +X along the run (away from the body), +Z down.
-				const FVector Along = Left * S;
-				const FVector Down(0.0, 0.0, -1.0);
-				const FVector Side = FVector::CrossProduct(Down, Along);
-				Bends.Add(FTransform(FMatrix(Along, Side, Down, World(PipeX, Turn, FloorZ))));
+				if (!Sockets[I].bCable && Sockets[I].Out.Equals(FVector::UpVector, 0.01) && Sockets[I].Local.Y * S > 0.0)
+				{
+					TopConduit = I;
+				}
 			}
-			// Cables from the top into the ceiling, and along the far wall into the side walls at two heights.
-			Tile(Cables, World(PipeX - 5.0, S * 0.08 * Body.Max.Y, Body.Max.Z), World(PipeX - 5.0, S * 0.08 * Body.Max.Y, Top));
-			for (const double Z : { 0.40, 0.50 })
+			int32 TopRun = -1;
+			if (TopConduit >= 0)
 			{
-				Tile(Cables, World(PipeX - 8.0, SideY, Body.Max.Z * Z), World(PipeX - 8.0, WallY, Body.Max.Z * Z));
+				const FVector K = Sockets[TopConduit].Local;
+				const double Y = S * TrunkY - OffCentre;
+				TopRun = AddRun(FString::Printf(TEXT("conduit top %s"), SideName), false,
+					{ K, FVector(K.X, K.Y, CeilConduitZ), FVector(K.X, Y, CeilConduitZ), FVector(NearSlab + 5.0, Y, CeilConduitZ) },
+					EEnd::Socket, EEnd::Wall, TopConduit);
+				++SocketRuns;
+			}
+			// 2. The top cable: up from its socket into the ceiling.
+			for (int32 I = 0; I < Sockets.Num(); ++I)
+			{
+				if (Sockets[I].bCable && Sockets[I].Out.Equals(FVector::UpVector, 0.01) && Sockets[I].Local.Y * S > 0.0)
+				{
+					const FVector K = Sockets[I].Local;
+					AddRun(FString::Printf(TEXT("cable top %s"), SideName), true, { K, FVector(K.X, K.Y, Top) }, EEnd::Socket, EEnd::Ceiling, I);
+					++SocketRuns;
+				}
+			}
+			// 3. The side conduits: from the side socket at the wall's height along the far wall into the side wall, raised out
+			// of the walked space if the socket is in it (at most a few cm); from the low side socket along the floor, turning
+			// down into it. The side cables' sockets (1.2 and 1.5 m) are inside the walked space: no run meets them.
+			for (int32 I = 0; I < Sockets.Num(); ++I)
+			{
+				const AAreaGenerator::FTwinSocket& K = Sockets[I];
+				if (K.bCable || !K.Out.Equals(FVector(0.0, S, 0.0), 0.01))
+				{
+					continue;
+				}
+				if (K.Local.Z > WalkedHeight * 0.5)
+				{
+					const double Z = FMath::Max(K.Local.Z, WalkedHeight + 0.5 + ConduitR);
+					LargestOffset = FMath::Max(LargestOffset, Z - K.Local.Z);
+					AddRun(FString::Printf(TEXT("conduit side %s"), SideName), false,
+						{ FVector(K.Local.X, K.Local.Y, Z), FVector(K.Local.X, SlabY(S) + S * 5.0, Z) }, EEnd::Socket, EEnd::Wall, I, -1, Z - K.Local.Z);
+				}
+				else
+				{
+					// Along the floor 1.5 pieces from the base, then down into it (the corner a bend's radius on).
+					const double Turn = K.Local.Y + S * (1.5 * PieceLen + BendR);
+					AddRun(FString::Printf(TEXT("conduit floor %s"), SideName), false,
+						{ K.Local, FVector(K.Local.X, Turn, K.Local.Z), FVector(K.Local.X, Turn, K.Local.Z - BendR) }, EEnd::Socket, EEnd::Floor, I);
+				}
+				++SocketRuns;
+			}
+			// 4. The far wall's cable over the terminal: from the top conduit's side (where it rises straight) into the side wall.
+			if (TopRun >= 0)
+			{
+				const FVector K = Sockets[TopConduit].Local;
+				const double Z = 0.5 * (Body.Max.Z + CeilConduitZ - BendR);
+				AddRun(FString::Printf(TEXT("cable far wall %s"), SideName), true,
+					{ FVector(WallCableX, K.Y + S * ConduitR, Z), FVector(WallCableX, SlabY(S) + S * 5.0, Z) }, EEnd::Run, EEnd::Wall, -1, TopRun);
+			}
+			// 5. The ceiling's cable from the entrance wall beside the doorway, outside the trunk, to the far wall.
+			{
+				const double Y = S * CableTrunkY - OffCentre;
+				AddRun(FString::Printf(TEXT("cable ceiling %s"), SideName), true,
+					{ FVector(NearSlab + 5.0, Y, CeilCableZ), FVector(Back - 5.0, Y, CeilCableZ) }, EEnd::Wall, EEnd::Wall);
+			}
+			// 6. The side wall's conduit from the far corner along the side wall, rising into the ceiling short of the exit
+			// corridor's mouth (on both side walls alike), between the side conduit and the far wall's cable in height.
+			if (RiserX - Back > 2.0 * BendR + PieceLen)
+			{
+				const double Y = EdgeY(S) - S * (ConduitR + 3.0);
+				const double Z = 0.5 * ((WalkedHeight + 0.5 + 2.0 * ConduitR) + (0.5 * (Body.Max.Z + CeilConduitZ - BendR) - CableR));
+				AddRun(FString::Printf(TEXT("conduit side wall %s"), SideName), false,
+					{ FVector(Back - 5.0, Y, Z), FVector(RiserX, Y, Z), FVector(RiserX, Y, Top) }, EEnd::Wall, EEnd::Ceiling);
 			}
 		}
-		Report = FString::Printf(TEXT("twin AI's room: %d runs, conduits %d, bends %d, cables %d"), Runs, Conduits.Num(), Bends.Num(), Cables.Num());
+		// The fixtures laid before the runs: how near the runs come to them (the fixtures keep FixtureClear from every piece).
+		double Nearest = TNumericLimits<double>::Max();
+		for (const TArray<FTransform>* Pieces : { &Conduits, &Bends, &Cables })
+		{
+			for (const FTransform& Piece : *Pieces)
+			{
+				for (const FVector2D& Fixture : Fixtures)
+				{
+					Nearest = FMath::Min(Nearest, FVector2D::Distance(FVector2D(Piece.GetLocation()), Fixture));
+				}
+			}
+		}
+		for (const AAreaGenerator::FTwinRun& Run : Runs)
+		{
+			for (int32 I = 1; I < Run.Points.Num(); ++I)
+			{
+				for (const FVector2D& Fixture : Fixtures)
+				{
+					const FVector2D A(Run.Points[I - 1]), B(Run.Points[I]);
+					const FVector2D C = FMath::ClosestPointOnSegment2D(Fixture, A, B);
+					Nearest = FMath::Min(Nearest, FVector2D::Distance(C, Fixture));
+				}
+			}
+		}
+		Report = FString::Printf(TEXT("twin AI's room: %d runs (%d meeting a socket, the side conduits raised %.1f cm over theirs), %d straights, conduits %d, bends %d, cables %d, %d pieces; the nearest fixture %.0f cm from a run (%.0f needed)"),
+			Runs.Num(), SocketRuns, LargestOffset, Straights, Conduits.Num(), Bends.Num(), Cables.Num(), Conduits.Num() + Bends.Num() + Cables.Num(),
+			Nearest < TNumericLimits<double>::Max() ? Nearest : -1.0, FixtureClear);
 	}
 
 	// --- The backdrop's dressing (Brief 28): the masses' modules, the levels of walkways above and below, the pillars ---
@@ -4541,6 +4703,28 @@ bool AAreaGenerator::DoesPCGMatchPlan(FString& OutWhy) const
 
 const FName AAreaGenerator::FixtureTag(TEXT("AreaFixture"));
 
+TConstArrayView<AAreaGenerator::FTwinSocket> AAreaGenerator::GetTwinSockets()
+{
+	// SM_TwinTerminal (the modelling session's, Nov 28): its heavy flanges and collars where the room's runs meet it, at the
+	// places the runs of Brief 26 arrived (computed from the old body's box, which the new one keeps). Conduits: at its top
+	// and at each side at 2.31 and 0.12 m; cables: at its top and at each side at 1.20 and 1.50 m.
+	static const FTwinSocket Sockets[] = {
+		{ TEXT("conduit top left"), false, FVector(-15.0, 47.4, 300.0), FVector(0.0, 0.0, 1.0) },
+		{ TEXT("conduit top right"), false, FVector(-15.0, -47.4, 300.0), FVector(0.0, 0.0, 1.0) },
+		{ TEXT("conduit side left 2.31 m"), false, FVector(-5.0, 158.0, 231.0), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("conduit side right 2.31 m"), false, FVector(-5.0, -158.0, 231.0), FVector(0.0, -1.0, 0.0) },
+		{ TEXT("conduit side left 0.12 m"), false, FVector(-5.0, 158.0, 12.0), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("conduit side right 0.12 m"), false, FVector(-5.0, -158.0, 12.0), FVector(0.0, -1.0, 0.0) },
+		{ TEXT("cable top left"), true, FVector(-10.0, 12.6, 300.0), FVector(0.0, 0.0, 1.0) },
+		{ TEXT("cable top right"), true, FVector(-10.0, -12.6, 300.0), FVector(0.0, 0.0, 1.0) },
+		{ TEXT("cable side left 1.20 m"), true, FVector(-13.0, 158.0, 120.0), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("cable side right 1.20 m"), true, FVector(-13.0, -158.0, 120.0), FVector(0.0, -1.0, 0.0) },
+		{ TEXT("cable side left 1.50 m"), true, FVector(-13.0, 158.0, 150.0), FVector(0.0, 1.0, 0.0) },
+		{ TEXT("cable side right 1.50 m"), true, FVector(-13.0, -158.0, 150.0), FVector(0.0, -1.0, 0.0) },
+	};
+	return Sockets;
+}
+
 void AAreaGenerator::SpawnGroupFixture(int32 Group, int32 LightIndex, ALight* Light)
 {
 	UWorld* World = GetWorld();
@@ -4623,6 +4807,7 @@ int32 AAreaGenerator::ClearArea()
 		Plan->Reset();
 	}
 	GroupFixtures.Reset();
+	TwinRuns.Reset();
 	for (int32 Mesh = 0; Mesh < DecorMeshCount; ++Mesh)
 	{
 		MutableDecorArray(Mesh)->Reset();
@@ -5408,27 +5593,77 @@ bool AAreaGenerator::StartAttempt(int32 InSeed, FString& OutError)
 				OpenEndBoxes.Add(Geometry.Walls[I]);
 			}
 		}
-		// The twin AI's room's conduits and cables (Brief 26), from its terminal's placement.
+		// The twin AI's room's conduits and cables (Brief 26), from its terminal's placement. Brief 37: the light fixtures are
+		// laid first without them, the runs keep clear of those fixtures, and the fixtures laid again with the runs (Brief 38:
+		// they keep clear of the twin AI's pieces) must be the same: the runs move no fixture.
+		DressTwinConduits.Reset();
+		DressTwinBends.Reset();
+		DressTwinCables.Reset();
+		TwinRuns.Reset();
+		TwinFixturesMoved = 0;
+		TwinRoomFixtures.Reset();
+		FFixtureOut Probe;
+		BuildFixtures(*this, Plan, Geometry, Dressing, Builder, Probe);
 		if (Builder.WayOut.RoomSegment >= 0 && Builder.TwinPlacements.Num() > 0)
 		{
 			const ATwinAITerminal* TwinDefaults = TwinAITerminalClass ? TwinAITerminalClass->GetDefaultObject<ATwinAITerminal>() : nullptr;
 			const UStaticMesh* TwinMesh = TwinDefaults && TerminalDefaults->bModelledBody ? TwinDefaults->GetModelledBodyMesh() : nullptr;
 			if (TwinMesh)
 			{
+				TArray<FVector2D> Kept;
+				for (const FTransform& T : Probe.Bars) { Kept.Add(FVector2D(T.GetLocation())); }
+				for (const FTransform& T : Probe.Panels) { Kept.Add(FVector2D(T.GetLocation())); }
+				for (const FGroupFixture& F : Probe.Groups) { Kept.Add(FVector2D(F.Transform.GetLocation())); }
+				const FSeg* Corridor = Plan.Segs.IsValidIndex(Builder.WayOut.CorridorSegment) ? &Plan.Segs[Builder.WayOut.CorridorSegment] : nullptr;
+				const FVector2D ExitMouth = Corridor ? Corridor->Mouth : Builder.WayOut.ExitPos;
 				FString TwinReport;
 				BuildTwinDressing(*this, Builder.TwinPlacements[0].Pos, Builder.TwinPlacements[0].Facing, TwinMesh->GetBoundingBox(), Builder.WayOut.RoomRect,
-					DressTwinConduits, DressTwinBends, DressTwinCables, TwinReport);
+					Builder.WayOut.HalfWidth, ExitMouth, Kept, DressTwinConduits, DressTwinBends, DressTwinCables, TwinRuns, TwinReport);
 				LastDressingReport += TEXT("; ") + TwinReport;
+				// The fixtures in the room and in its passage, for the reports.
+				const FSeg& RoomSeg = Plan.Segs[Builder.WayOut.RoomSegment];
+				auto InRoom = [&RoomSeg](const FVector& P)
+				{
+					for (const FLeg& Leg : RoomSeg.Legs)
+					{
+						if (Leg.Rect.IsInside(FVector2D(P))) { return true; }
+					}
+					return false;
+				};
+				TArray<FString> Listed;
+				for (const FTransform& T : Probe.Bars) { if (InRoom(T.GetLocation())) { Listed.Add(FString::Printf(TEXT("dead bar at (%.0f, %.0f)"), T.GetLocation().X, T.GetLocation().Y)); } }
+				for (const FTransform& T : Probe.Panels) { if (InRoom(T.GetLocation())) { Listed.Add(FString::Printf(TEXT("dead panel at (%.0f, %.0f)"), T.GetLocation().X, T.GetLocation().Y)); } }
+				for (const FGroupFixture& F : Probe.Groups)
+				{
+					if (InRoom(F.Transform.GetLocation())) { Listed.Add(FString::Printf(TEXT("group %d's hanging panel at (%.0f, %.0f)"), F.Group, F.Transform.GetLocation().X, F.Transform.GetLocation().Y)); }
+				}
+				TwinRoomFixtures = Listed.Num() > 0 ? FString::Join(Listed, TEXT(", ")) : FString(TEXT("none"));
 			}
 		}
 		// Brief 38: the light fixtures, after the twin AI's conduits and cables (they keep clear of them).
 		{
 			FFixtureOut Fixtures;
 			BuildFixtures(*this, Plan, Geometry, Dressing, Builder, Fixtures);
+			// Brief 37: the same fixtures as without the twin AI's runs.
+			auto Differ = [](const TArray<FTransform>& A, const TArray<FTransform>& B)
+			{
+				int32 N = FMath::Abs(A.Num() - B.Num());
+				for (int32 I = 0; I < FMath::Min(A.Num(), B.Num()); ++I) { N += A[I].GetLocation().Equals(B[I].GetLocation(), 0.1) ? 0 : 1; }
+				return N;
+			};
+			TwinFixturesMoved = Differ(Probe.Bars, Fixtures.Bars) + Differ(Probe.Panels, Fixtures.Panels) + FMath::Abs(Probe.Groups.Num() - Fixtures.Groups.Num());
+			for (int32 I = 0; I < FMath::Min(Probe.Groups.Num(), Fixtures.Groups.Num()); ++I)
+			{
+				TwinFixturesMoved += Probe.Groups[I].Transform.GetLocation().Equals(Fixtures.Groups[I].Transform.GetLocation(), 0.1) ? 0 : 1;
+			}
 			DressLampBars = MoveTemp(Fixtures.Bars);
 			DressLampPanels = MoveTemp(Fixtures.Panels);
 			GroupFixtures = MoveTemp(Fixtures.Groups);
 			LastDressingReport += TEXT("; ") + Fixtures.Report;
+			if (TwinRuns.Num() > 0)
+			{
+				LastDressingReport += FString::Printf(TEXT("; twin AI's room fixtures: %s; moved or removed by its runs %d"), *TwinRoomFixtures, TwinFixturesMoved);
+			}
 		}
 		// The backdrop's dressing (Brief 28): the masses' modules, the levels of walkways, the pillars. Look only, from the
 		// finished plan with no random draw; each part has its switch and its values in the recipe (FAreaRecipe::Backdrop).

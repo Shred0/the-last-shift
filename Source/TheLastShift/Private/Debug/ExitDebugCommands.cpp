@@ -27,18 +27,22 @@
 #include "Engine/Light.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Entity/EntityFigureShape.h"
 #include "EngineUtils.h"
 #include "Flow/StdFlowSubsystem.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Look/LightFixture.h"
 #include "Misc/Paths.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "Prologue/PrologueHatch.h"
 #include "Residue/Residue.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
 #include "Scan/ScanDirectorComponent.h"
+#include "StaticMeshResources.h"
 #include "TextChannel/TwinWriting.h"
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
@@ -631,6 +635,19 @@ namespace ExitDebug
 		}
 	}
 
+	/** Brief 37: the hash of the configured seed's layout with the way out (Brief 26's build and every one since). */
+	static int64 HashAfter(int32 Act)
+	{
+		switch (Act)
+		{
+		case 1: return static_cast<int64>(0x7f1032152054f0a3ull);
+		case 2: return static_cast<int64>(0xf2a87c443cf7c500ull);
+		case 3: return static_cast<int64>(0xf7db963f34395881ull);
+		case 4: return static_cast<int64>(0x6cf097ae1c4679cfull);
+		default: return 0;
+		}
+	}
+
 	static FString HashText(int64 H) { return FString::Printf(TEXT("%016llx"), static_cast<uint64>(H)); }
 
 	static void CompareLayouts()
@@ -670,6 +687,365 @@ namespace ExitDebug
 	}
 
 	// --- Criterion 3: the twin AI's room ---
+
+	// Brief 37: the room's references at the first seed of area 3 (Brief 26's build, the night pass of Nov 28): the
+	// terminal's place and the area's energy count.
+	static const FVector TwinPlaceReference(14300.0, -3225.0, 0.0);
+	static constexpr double TwinYawReference = 90.0;
+	static const TCHAR* const EnergyReference = TEXT("residues 6 (1 regenerating, 5 others: 6 energy on one pass), mandatory payments 1 (gates, 1 energy), optional 1 terminals (1 energy) and the twin AI's 3 parts (2 + 2 x 1 = 4 energy); paying everything: 6");
+	static FString GEnergyLine;
+
+	static FString Brief37Folder() { return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief37"))); }
+
+	static void Shot37(const FString& Name)
+	{
+		const FString Path = FPaths::Combine(Brief37Folder(), TEXT("After_") + Name + TEXT(".png"));
+		FScreenshotRequest::RequestScreenshot(Path, false, false);
+		Note(FString::Printf(TEXT("screenshot requested: %s"), *Path));
+	}
+
+	/** World boxes of the twin AI's room's pieces as built (each instance: its mesh's bounds through its transform), with their array's name. */
+	static TArray<TPair<FBox, FString>> TwinPieceBoxes()
+	{
+		TArray<TPair<FBox, FString>> Out;
+		const AAreaGenerator* Gen = Generator();
+		if (!Gen)
+		{
+			return Out;
+		}
+		TArray<UInstancedStaticMeshComponent*> ISMs;
+		Gen->GetComponents(ISMs);
+		for (const UInstancedStaticMeshComponent* ISM : ISMs)
+		{
+			for (const TCHAR* Tag : { TEXT("AreaDressTwinConduits"), TEXT("AreaDressTwinBends"), TEXT("AreaDressTwinCables") })
+			{
+				if (!ISM->ComponentHasTag(Tag) || !ISM->GetStaticMesh())
+				{
+					continue;
+				}
+				const FBox Local = ISM->GetStaticMesh()->GetBoundingBox();
+				for (int32 K = 0; K < ISM->GetInstanceCount(); ++K)
+				{
+					FTransform T;
+					ISM->GetInstanceTransform(K, T, true);
+					Out.Add({ Local.TransformBy(T), FString::Printf(TEXT("%s[%d]"), Tag + 13, K) });
+				}
+			}
+		}
+		return Out;
+	}
+
+	/** Depth of the overlap of two boxes (their smallest common extent), 0 when apart. */
+	static double OverlapDepth(const FBox& A, const FBox& B)
+	{
+		if (!A.Intersect(B))
+		{
+			return 0.0;
+		}
+		const FVector O = A.Overlap(B).GetSize();
+		return FMath::Min3(O.X, O.Y, O.Z);
+	}
+
+	/** Distance from P to a run's centreline. */
+	static double DistanceToRun(const AAreaGenerator::FTwinRun& Run, const FVector& P)
+	{
+		double Best = TNumericLimits<double>::Max();
+		for (int32 I = 1; I < Run.Points.Num(); ++I)
+		{
+			Best = FMath::Min(Best, FVector::Dist(P, FMath::ClosestPointOnSegment(P, Run.Points[I - 1], Run.Points[I])));
+		}
+		return Best;
+	}
+
+	/** Part A: the terminal's new body (triangles, box, collision) and its black plate on the desk's face (on the mesh's own triangles). */
+	static void CheckTwinBody(const ATwinAITerminal* T)
+	{
+		const UStaticMesh* Mesh = UTheLastShiftSettings::GetTwinTerminalBodyMesh();
+		const UStaticMeshComponent* M = T ? T->FindComponentByClass<UStaticMeshComponent>() : nullptr;
+		const FStaticMeshRenderData* Render = Mesh ? Mesh->GetRenderData() : nullptr;
+		const int32 Triangles = Render && Render->LODResources.Num() > 0 ? Render->LODResources[0].GetNumTriangles() : -1;
+		// The modelling session's mesh (Models\M4\README.md): 4,292 triangles; the old one had 1,044.
+		Check(Triangles == 4292, FString::Printf(TEXT("terminal: SM_TwinTerminal shows the new mesh: %d triangles at LOD 0 (the modelling session's 4292; the old one 1044), %d LODs"),
+			Triangles, Render ? Render->LODResources.Num() : -1));
+		const FBox Box = Mesh ? Mesh->GetBoundingBox() : FBox(ForceInit);
+		const FBox OldBox(FVector(-35.0, -158.0, -2.0), FVector(40.0, 158.0, 300.0));
+		Check(Mesh && Box.Min.Equals(OldBox.Min, 0.5) && Box.Max.Equals(OldBox.Max, 0.5),
+			FString::Printf(TEXT("terminal: its box is the old one (%s .. %s, want %s .. %s), its pivot at its base centre, its front +X"), *Box.Min.ToCompactString(), *Box.Max.ToCompactString(),
+				*OldBox.Min.ToCompactString(), *OldBox.Max.ToCompactString()));
+		const UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
+		const int32 Shapes = Body ? Body->AggGeom.GetElementCount() : -1;
+		const FBox Collision = Body ? Body->AggGeom.CalcAABB(FTransform::Identity) : FBox(ForceInit);
+		const FBox OldCollision(FVector(-35.0, -150.0, 0.0), FVector(35.0, 150.0, 300.0));
+		Check(Shapes == 1 && Collision.Min.Equals(OldCollision.Min, 0.5) && Collision.Max.Equals(OldCollision.Max, 0.5) && M && M->GetCollisionEnabled() != ECollisionEnabled::NoCollision,
+			FString::Printf(TEXT("terminal: its collision is the old box (%d shape(s), %s .. %s, want one, %s .. %s; boxes %d, convex %d), on its component"), Shapes,
+				*Collision.Min.ToCompactString(), *Collision.Max.ToCompactString(), *OldCollision.Min.ToCompactString(), *OldCollision.Max.ToCompactString(),
+				Body ? Body->AggGeom.BoxElems.Num() : -1, Body ? Body->AggGeom.ConvexElems.Num() : -1));
+		// The plate: its centre and four corners (1 cm in from its edges) against the mesh's triangles parallel to it (either
+		// winding: the render data's index order gives no reliable outward side), the nearest of them the desk's face.
+		const UStaticMeshComponent* Plate = T ? T->GetScreenPlate() : nullptr;
+		TArray<FVector> Vertices;
+		TArray<uint32> Indices;
+		const bool bRead = FEntityFigureShape::ReadMeshTriangles(Mesh, Vertices, Indices);
+		double Worst = -1.0;
+		FString Where;
+		if (Plate && M && bRead)
+		{
+			const FTransform PT = Plate->GetComponentTransform();
+			const FTransform MT = M->GetComponentTransform();
+			const FVector Normal = PT.GetUnitAxis(EAxis::Z);
+			const FVector Scale = PT.GetScale3D();
+			const double InX = 50.0 - 1.0 / FMath::Max(0.01, Scale.X);
+			const double InY = 50.0 - 1.0 / FMath::Max(0.01, Scale.Y);
+			const FVector Samples[] = { FVector::ZeroVector, FVector(InX, InY, 0), FVector(-InX, InY, 0), FVector(InX, -InY, 0), FVector(-InX, -InY, 0) };
+			Worst = 0.0;
+			for (const FVector& Local : Samples)
+			{
+				const FVector P = PT.TransformPosition(Local);
+				double Best = TNumericLimits<double>::Max();
+				for (int32 I = 0; I + 2 < Indices.Num(); I += 3)
+				{
+					const FVector A = MT.TransformPosition(Vertices[Indices[I]]);
+					const FVector B = MT.TransformPosition(Vertices[Indices[I + 1]]);
+					const FVector C = MT.TransformPosition(Vertices[Indices[I + 2]]);
+					const FVector N = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
+					if (FMath::Abs(FVector::DotProduct(N, Normal)) < 0.98)
+					{
+						continue;
+					}
+					Best = FMath::Min(Best, FVector::Dist(P, FMath::ClosestPointOnTriangleToPoint(P, A, B, C)));
+				}
+				if (Best > Worst)
+				{
+					Worst = Best;
+					Where = MT.InverseTransformPosition(P).ToCompactString();
+				}
+			}
+		}
+		Check(T && T->IsScreenPlateShown() && bRead && Worst >= 0.0 && Worst <= 1.0,
+			FString::Printf(TEXT("terminal: the black plate lies on the desk's face: its centre and corners within %.2f cm of the mesh's triangles parallel to it (1 cm allowed; farthest at %s in the body's frame; plate shown %d, triangles read %d)"),
+				Worst, *Where, T && T->IsScreenPlateShown() ? 1 : 0, bRead ? Indices.Num() / 3 : -1));
+	}
+
+	/** Part B: the runs' ends, the sockets, the fixtures and the clear zones, from the generator's runs and the pieces as built. */
+	static void CheckTwinRuns(const ATwinAITerminal* T, const FAreaSegmentRecord& Room)
+	{
+		const AAreaGenerator* Gen = Generator();
+		if (!Gen || !T)
+		{
+			Check(false, TEXT("runs: no generator or terminal"));
+			return;
+		}
+		Note(TEXT("DRESSING (twin AI's room): ") + [Gen]()
+		{
+			FString Report = Gen->LastDressingReport;
+			const int32 At = Report.Find(TEXT("twin AI's room:"));
+			return At >= 0 ? Report.Mid(At) : FString(TEXT("-"));
+		}());
+		const int32 Pieces = Gen->DressTwinConduits.Num() + Gen->DressTwinBends.Num() + Gen->DressTwinCables.Num();
+		Check(Pieces > 40 && Pieces <= 150, FString::Printf(TEXT("runs: conduits %d, bends %d, cables %d, %d pieces in %d runs (before: 16, 2 and 22, 40 pieces in 12 runs; at most 150)"),
+			Gen->DressTwinConduits.Num(), Gen->DressTwinBends.Num(), Gen->DressTwinCables.Num(), Pieces, Gen->TwinRuns.Num()));
+		// The sockets in the world, and each one on the mesh's face (the table's one owner against the mesh itself).
+		const FTransform TT = T->GetActorTransform();
+		const TConstArrayView<AAreaGenerator::FTwinSocket> Sockets = AAreaGenerator::GetTwinSockets();
+		TArray<FVector> SocketsW;
+		for (const AAreaGenerator::FTwinSocket& K : Sockets) { SocketsW.Add(TT.TransformPosition(K.Local)); }
+		{
+			TArray<FVector> Vertices;
+			TArray<uint32> Indices;
+			const bool bRead = FEntityFigureShape::ReadMeshTriangles(UTheLastShiftSettings::GetTwinTerminalBodyMesh(), Vertices, Indices);
+			double Worst = 0.0;
+			FString WorstName;
+			for (const AAreaGenerator::FTwinSocket& K : Sockets)
+			{
+				double Best = TNumericLimits<double>::Max();
+				for (int32 I = 0; bRead && I + 2 < Indices.Num(); I += 3)
+				{
+					Best = FMath::Min(Best, FVector::Dist(K.Local, FMath::ClosestPointOnTriangleToPoint(K.Local, Vertices[Indices[I]], Vertices[Indices[I + 1]], Vertices[Indices[I + 2]])));
+				}
+				if (Best > Worst) { Worst = Best; WorstName = K.Name; }
+			}
+			Check(bRead && Worst <= 3.0, FString::Printf(TEXT("sockets: each of the %d sockets lies on the body's own triangles (farthest %.2f cm, %s; 3 cm allowed)"), Sockets.Num(), Worst, *WorstName));
+		}
+		// Each end: a socket (within 5 cm, of its kind), a wall, the ceiling or the floor (inside or on their boxes), or another
+		// run's side (on its surface). Anything else ends in the air.
+		const TArray<FBox>& Walls = Gen->GetPublishedPieces(EAreaPieceKind::Walls);
+		const TArray<FBox>& Ceilings = Gen->GetPublishedPieces(EAreaPieceKind::Ceilings);
+		const TArray<FBox>& Floors = Gen->GetPublishedPieces(EAreaPieceKind::Floors);
+		auto In = [](const TArray<FBox>& List, const FVector& P)
+		{
+			for (const FBox& B : List) { if (B.ExpandBy(0.5).IsInsideOrOn(P)) { return true; } }
+			return false;
+		};
+		auto UnderFloor = [&Floors](const FVector& P)
+		{
+			for (const FBox& B : Floors) { if (P.X >= B.Min.X && P.X <= B.Max.X && P.Y >= B.Min.Y && P.Y <= B.Max.Y && P.Z <= B.Max.Z + 0.5) { return true; } }
+			return false;
+		};
+		int32 Air = 0, AtSocket = 0, WrongSocket = 0, Joined = 0, InStructure = 0;
+		double FarthestSocket = 0.0;
+		TArray<FString> Lines, AirEnds;
+		for (int32 R = 0; R < Gen->TwinRuns.Num(); ++R)
+		{
+			const AAreaGenerator::FTwinRun& Run = Gen->TwinRuns[R];
+			if (Run.Points.Num() < 2)
+			{
+				continue;
+			}
+			FString Ends[2];
+			for (int32 E = 0; E < 2; ++E)
+			{
+				const FVector P = E == 0 ? Run.Points[0] : Run.Points.Last();
+				int32 Socket = -1;
+				double SocketDist = TNumericLimits<double>::Max();
+				for (int32 K = 0; K < SocketsW.Num(); ++K)
+				{
+					const double D = FVector::Dist(P, SocketsW[K]);
+					if (D < SocketDist) { SocketDist = D; Socket = K; }
+				}
+				if (SocketDist <= 5.0)
+				{
+					++AtSocket;
+					FarthestSocket = FMath::Max(FarthestSocket, SocketDist);
+					WrongSocket += Sockets[Socket].bCable != Run.bCable ? 1 : 0;
+					Ends[E] = FString::Printf(TEXT("socket '%s' (%.1f cm)"), Sockets[Socket].Name, SocketDist);
+					continue;
+				}
+				const bool bWall = In(Walls, P);
+				const bool bCeiling = In(Ceilings, P);
+				const bool bFloor = !bWall && !bCeiling && UnderFloor(P);
+				if (bWall || bCeiling || bFloor)
+				{
+					++InStructure;
+					Ends[E] = bWall ? TEXT("wall") : bCeiling ? TEXT("ceiling") : TEXT("floor");
+					continue;
+				}
+				int32 Other = -1;
+				for (int32 O = 0; O < Gen->TwinRuns.Num() && Other < 0; ++O)
+				{
+					const AAreaGenerator::FTwinRun& OR = Gen->TwinRuns[O];
+					if (O != R && FMath::Abs(DistanceToRun(OR, P) - OR.Radius) <= 1.0) { Other = O; }
+				}
+				if (Other >= 0)
+				{
+					++Joined;
+					Ends[E] = FString::Printf(TEXT("joins '%s'"), *Gen->TwinRuns[Other].Name);
+					continue;
+				}
+				// Near the terminal's body but not at a socket counts as in the air too: no run enters it anywhere else.
+				++Air;
+				Ends[E] = FString::Printf(TEXT("IN THE AIR at %s"), *P.ToCompactString());
+				AirEnds.Add(Run.Name);
+			}
+			Lines.Add(FString::Printf(TEXT("'%s' (%s, %d corners): %s -> %s"), *Run.Name, Run.bCable ? TEXT("cable") : TEXT("conduit"), Run.Points.Num(), *Ends[0], *Ends[1]));
+		}
+		for (const FString& L : Lines) { Note(TEXT("RUN ") + L); }
+		Check(Gen->TwinRuns.Num() > 0 && Air == 0 && WrongSocket == 0,
+			FString::Printf(TEXT("runs: no run ends in the air (%d ends: %d at a socket, %d in a wall, the ceiling or the floor, %d joining another run, %d in the air%s; %d at a socket of the other kind)"),
+				2 * Gen->TwinRuns.Num(), AtSocket, InStructure, Joined, Air, AirEnds.Num() > 0 ? *(TEXT(": ") + FString::Join(AirEnds, TEXT(", "))) : TEXT(""), WrongSocket));
+		Check(AtSocket > 0 && FarthestSocket <= 5.0, FString::Printf(TEXT("runs: every run that reaches the terminal ends within 5 cm of one of its sockets (%d runs, the farthest %.1f cm)"), AtSocket, FarthestSocket));
+		// None enters the body anywhere else: a piece that enters the body's box by more than 1 cm holds a socket.
+		const FBox BodyW = T->GetLocalBodyBox().TransformBy(TT);
+		const TArray<TPair<FBox, FString>> Boxes = TwinPieceBoxes();
+		int32 Entering = 0;
+		FString EnteringAt;
+		for (const TPair<FBox, FString>& P : Boxes)
+		{
+			if (OverlapDepth(P.Key, BodyW) <= 1.0)
+			{
+				continue;
+			}
+			bool bSocket = false;
+			for (const FVector& K : SocketsW) { bSocket |= P.Key.ExpandBy(5.0).IsInsideOrOn(K); }
+			if (!bSocket) { ++Entering; EnteringAt = P.Value + TEXT(" ") + P.Key.GetCenter().ToCompactString(); }
+		}
+		Check(Entering == 0, FString::Printf(TEXT("runs: no piece enters the terminal's body but at a socket (%d%s)"), Entering, Entering > 0 ? *(TEXT(", ") + EnteringAt) : TEXT("")));
+		// The light fixtures: the dressing's dead ones (their bodies' boxes) and the groups' (body, plate and post).
+		TArray<TPair<FBox, FString>> Fixtures;
+		for (const FTransform& F : Gen->DressLampPanels) { Fixtures.Add({ FBox(FVector(-30, -30, -8), FVector(30, 30, 0)).TransformBy(F), TEXT("dead panel ") + F.GetLocation().ToCompactString() }); }
+		for (const FTransform& F : Gen->DressLampBars) { Fixtures.Add({ FBox(FVector(-60, -10, -8), FVector(60, 10, 0)).TransformBy(F), TEXT("dead bar ") + F.GetLocation().ToCompactString() }); }
+		for (TActorIterator<ALightFixture> It(W()); It; ++It)
+		{
+			for (const UStaticMeshComponent* C : { It->GetBody(), It->GetPlate(), It->GetPost() })
+			{
+				if (C && C->IsRegistered() && C->GetStaticMesh()) { Fixtures.Add({ C->Bounds.GetBox(), It->GetName() + TEXT(" ") + C->GetName() }); }
+			}
+		}
+		int32 Crossing = 0;
+		FString CrossingAt;
+		for (const TPair<FBox, FString>& P : Boxes)
+		{
+			for (const TPair<FBox, FString>& F : Fixtures)
+			{
+				if (OverlapDepth(P.Key, F.Key) > 0.0) { ++Crossing; CrossingAt = P.Value + TEXT(" x ") + F.Value; }
+			}
+		}
+		Note(FString::Printf(TEXT("fixtures in the room and its passage: %s"), *Gen->TwinRoomFixtures));
+		Check(Crossing == 0 && Gen->TwinFixturesMoved == 0, FString::Printf(TEXT("runs: no piece crosses a light fixture or its post (%d crossings%s, %d fixtures in the area measured), and the runs moved no fixture (%d moved or removed)"),
+			Crossing, Crossing > 0 ? *(TEXT(", ") + CrossingAt) : TEXT(""), Fixtures.Num(), Gen->TwinFixturesMoved));
+		// The ceiling beams the runs pass through (for the report).
+		{
+			int32 Beams = 0;
+			for (const FTransform& B : Gen->DressCeilingBeams)
+			{
+				const FBox BeamW = FBox(FVector(-12, -150, -32), FVector(12, 150, 0)).TransformBy(B);
+				for (const TPair<FBox, FString>& P : Boxes) { Beams += OverlapDepth(P.Key, BeamW) > 0.5 ? 1 : 0; }
+			}
+			Note(FString::Printf(TEXT("runs: %d pieces pass through a ceiling beam (the ceiling's conduit and cable, under the ceiling)"), Beams));
+		}
+		// The clear zones, from the floor to 2.2 m: the doorway, the exit corridor's mouth and the 2 m in front of the terminal.
+		// No piece in them (their boxes), and the pawn's capsule swept along each meets nothing.
+		const FVector InDir = Room.Direction.GetSafeNormal2D();
+		const FCorridor& C = G.Corridor;
+		const float Passage = Gen->TwinRoomPassageLength;
+		const FVector Fwd = T->GetActorForwardVector().GetSafeNormal2D();
+		const FBox Body = T->GetLocalBodyBox();
+		struct FZone { const TCHAR* Name; FVector From; FVector To; double Half; };
+		const FVector Door = FVector(Room.Mouth.X, Room.Mouth.Y, 0.0) + InDir * Passage;
+		const FVector Front = T->GetActorLocation() + Fwd * Body.Max.X;
+		const FZone Zones[] = {
+			{ TEXT("the doorway"), Door - InDir * 100.0, Door + InDir * 100.0, 0.5 * C.Width },
+			{ TEXT("the exit corridor's mouth"), FVector(C.Mouth.X, C.Mouth.Y, 0.0) - C.Dir * 100.0, FVector(C.Mouth.X, C.Mouth.Y, 0.0) + C.Dir * 100.0, 0.5 * C.Width },
+			{ TEXT("2 m in front of the terminal"), Front + Fwd * 200.0, Front, Body.Max.Y },
+		};
+		const ACharacter* Character = Cast<ACharacter>(Pawn());
+		const float Radius = Character ? Character->GetCapsuleComponent()->GetScaledCapsuleRadius() : 35.f;
+		const float HalfHeight = Character ? Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+		for (const FZone& Z : Zones)
+		{
+			const FVector Along = (Z.To - Z.From).GetSafeNormal2D();
+			const FVector Across = Lat(Along);
+			FBox Region(ForceInit);
+			for (const FVector& P : { Z.From, Z.To })
+			{
+				for (const double Side : { -Z.Half, Z.Half })
+				{
+					Region += P + Across * Side + FVector(0, 0, 0.5);
+					Region += P + Across * Side + FVector(0, 0, 220.0);
+				}
+			}
+			int32 Inside = 0;
+			FString InsideAt;
+			for (const TPair<FBox, FString>& P : Boxes) { if (OverlapDepth(P.Key, Region) > 0.5) { ++Inside; InsideAt = P.Value; } }
+			// The capsule: its foot 2 cm over the floor, its top under 2.2 m; along the zone's axis and, across, at its sides.
+			const float Lift = FMath::Min(HalfHeight, 110.f - 1.f);
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(ExitCheckTwin), false, Pawn());
+			int32 Blocked = 0;
+			FString BlockedBy;
+			for (const double Side : { 0.0, -(Z.Half - Radius - 5.0), Z.Half - Radius - 5.0 })
+			{
+				const FVector A = Z.From + Across * Side + FVector(0, 0, Lift + 2.0);
+				const FVector B = Z.To + Across * Side + FVector(0, 0, Lift + 2.0) - Along * (Z.Name == Zones[2].Name ? Radius + 2.0 : 0.0);
+				FHitResult Hit;
+				if (W()->SweepSingleByChannel(Hit, A, B, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(Radius, Lift), Params))
+				{
+					++Blocked;
+					BlockedBy = GetNameSafe(Hit.GetComponent());
+				}
+			}
+			Check(Inside == 0 && Blocked == 0, FString::Printf(TEXT("clear: %s from the floor to 2.2 m: %d pieces of the runs in it%s; the pawn's capsule swept along it, at its axis and its sides, meets nothing (%d stopped%s)"),
+				Z.Name, Inside, Inside > 0 ? *(TEXT(", ") + InsideAt) : TEXT(""), Blocked, Blocked > 0 ? *(TEXT(", by ") + BlockedBy) : TEXT("")));
+		}
+	}
 
 	static void AddTwinRoomSteps(TArray<FStep>& S)
 	{
@@ -719,6 +1095,17 @@ namespace ExitDebug
 			Check(Planned > 0 && Built == Planned, FString::Printf(TEXT("room: its conduits and cables are built (%d pieces of %d planned)"), Built, Planned));
 			Check(Mesh && M && M->GetStaticMesh() == Mesh && M->bRenderCustomDepth && M->CustomDepthStencilValue == UTheLastShiftSettings::GetInteractableScanChannel(),
 				FString::Printf(TEXT("room: the terminal shows SM_TwinTerminal (%s) with the interactable stencil value %d"), M ? *GetNameSafe(M->GetStaticMesh()) : TEXT("-"), M ? M->CustomDepthStencilValue : -1));
+			// Brief 37: the terminal's new body and its plate; its place against the reference (area 3's first seed).
+			CheckTwinBody(T);
+			if (Generator()->GetAct() == 3)
+			{
+				const FVector At = T->GetActorLocation();
+				const double Yaw = T->GetActorRotation().Yaw;
+				Check(At.Equals(TwinPlaceReference, 1.0) && FMath::Abs(FRotator::NormalizeAxis(Yaw - TwinYawReference)) <= 0.1,
+					FString::Printf(TEXT("room: the terminal's place is the reference's (%s yaw %.1f; want %s yaw %.1f)"), *At.ToCompactString(), Yaw, *TwinPlaceReference.ToCompactString(), TwinYawReference));
+			}
+			// Brief 37: the room's conduits and cables.
+			CheckTwinRuns(T, *Room);
 			// The Interact prompt from in front of it.
 			const FVector Fwd = T->GetActorForwardVector().GetSafeNormal2D();
 			const FVector Stand = T->GetActorLocation() + Fwd * (Body.Max.X + FMath::Clamp(Generator()->TerminalStandDistance, 50.f, 140.f));
@@ -749,10 +1136,16 @@ namespace ExitDebug
 			}
 			const int32 Parts = TwinWriting::GetTwinPartCount(UTheLastShiftSettings::Get()->LoadTwinAITable());
 			const int32 TwinCost = Parts > 0 ? UTheLastShiftSettings::GetTwinAIWakeCost() + (Parts - 1) * UTheLastShiftSettings::GetTwinAIPartCost() : 0;
-			Note(FString::Printf(TEXT("ENERGY area 3: residues %d (%d regenerating, %d others: %d energy on one pass), mandatory payments %d (gates, %d energy), optional %d terminals (%d energy) and the twin AI's %d parts (%d + %d x %d = %d energy); paying everything: %d"),
+			GEnergyLine = FString::Printf(TEXT("residues %d (%d regenerating, %d others: %d energy on one pass), mandatory payments %d (gates, %d energy), optional %d terminals (%d energy) and the twin AI's %d parts (%d + %d x %d = %d energy); paying everything: %d"),
 				Residues, Regen, Residues - Regen, Residues, Gates, GateCost, Optional, OptionalCost, Parts, UTheLastShiftSettings::GetTwinAIWakeCost(), FMath::Max(0, Parts - 1),
-				UTheLastShiftSettings::GetTwinAIPartCost(), TwinCost, GateCost + OptionalCost + TwinCost));
-			// Shots: from the room's entrance with the flashlight, the same view in a scan, the terminal from 3 m.
+				UTheLastShiftSettings::GetTwinAIPartCost(), TwinCost, GateCost + OptionalCost + TwinCost);
+			Note(TEXT("ENERGY area 3: ") + GEnergyLine);
+			if (Generator()->GetAct() == 3)
+			{
+				Check(GEnergyLine == EnergyReference, FString::Printf(TEXT("room: area 3's energy count is the reference's (%s)"), GEnergyLine == EnergyReference ? TEXT("the same") : *(TEXT("want ") + FString(EnergyReference))));
+			}
+			// Shots (Brief 37, to Saved/Screenshots/Brief37, beside the same views before it): from the room's doorway with the
+			// flashlight, the same view in a scan, the terminal from 4 m in front and from 4 m at 45 degrees, the ceiling above it.
 			const AAreaInfo* I = Info();
 			const FAreaSegmentRecord& Room = I->Segments[G.Corridor.Segment - 1];
 			const FVector In = Room.Direction.GetSafeNormal2D();
@@ -761,22 +1154,39 @@ namespace ExitDebug
 			StandAt(Room.Mouth + In * (Passage + 50.f), T->GetActorLocation() + FVector(0, 0, 150));
 			return 0.6f;
 		}));
-		S.Add(Do(TEXT("twin AI's room: shot from the entrance"), []() { Shot(TEXT("room_entrance_flashlight")); return 0.4f; }));
+		S.Add(Do(TEXT("twin AI's room: shot from the doorway"), []() { Shot37(TEXT("Room_Doorway_Flashlight")); return 0.4f; }));
 		S.Add(Do(TEXT("twin AI's room: stop"), []() { TS()->Toggle(); return 0.f; }));
 		S.Add(WaitFor(TEXT("room: the first scan of the Stop"), []()
 		{
 			const UScanDirectorComponent* D = TimeStateDebug::FindPlayerDirector(W());
 			return IsStopped() && D && D->GetScansThisStop() >= 1;
 		}, 6.f, []() { return 0.8f; }));
-		S.Add(Do(TEXT("twin AI's room: shot in the scan"), []() { Shot(TEXT("room_entrance_scan")); return 0.4f; }));
-		S.Add(Do(TEXT("twin AI's room: resume, the terminal from 3 m"), []()
+		S.Add(Do(TEXT("twin AI's room: shot in the scan"), []() { Shot37(TEXT("Room_Doorway_Scan")); return 0.4f; }));
+		S.Add(Do(TEXT("twin AI's room: resume, the terminal from 4 m in front"), []()
 		{
 			if (IsStopped()) { TS()->Toggle(); }
+			SetFlashlight(true);
 			const ATwinAITerminal* T = Twin();
-			StandAt(T->GetActorLocation() + T->GetActorForwardVector().GetSafeNormal2D() * 300.f, T->GetActorLocation() + FVector(0, 0, 150));
+			StandAt(T->GetActorLocation() + T->GetActorForwardVector().GetSafeNormal2D() * 400.f, T->GetActorLocation() + FVector(0, 0, 150));
 			return 0.8f;
 		}));
-		S.Add(Do(TEXT("twin AI's room: shot of the terminal"), []() { Shot(TEXT("room_terminal_3m")); return 0.4f; }));
+		S.Add(Do(TEXT("twin AI's room: shot of the terminal from 4 m"), []() { Shot37(TEXT("Terminal_Front_4m")); return 0.4f; }));
+		S.Add(Do(TEXT("twin AI's room: the terminal from 4 m at 45 degrees"), []()
+		{
+			const ATwinAITerminal* T = Twin();
+			const FVector F = T->GetActorForwardVector().GetSafeNormal2D();
+			StandAt(T->GetActorLocation() + (F + Lat(F)).GetSafeNormal2D() * 400.f, T->GetActorLocation() + FVector(0, 0, 150));
+			return 0.8f;
+		}));
+		S.Add(Do(TEXT("twin AI's room: shot of the terminal at 45 degrees"), []() { Shot37(TEXT("Terminal_45deg_4m")); return 0.4f; }));
+		S.Add(Do(TEXT("twin AI's room: the ceiling above the terminal"), []()
+		{
+			const ATwinAITerminal* T = Twin();
+			const FVector F = T->GetActorForwardVector().GetSafeNormal2D();
+			StandAt(T->GetActorLocation() + F * 300.f, T->GetActorLocation() + F * 40.f + FVector(0, 0, 420));
+			return 0.8f;
+		}));
+		S.Add(Do(TEXT("twin AI's room: shot of the ceiling above the terminal"), []() { Shot37(TEXT("Ceiling_Above_Terminal")); return 0.4f; }));
 	}
 
 	// --- The run ---
@@ -992,6 +1402,10 @@ namespace ExitDebug
 				Generator()->GetLastValidation().Log(TEXT("ExitCheck"), true);
 				Snapshot(G.NewHash, G.NewLines, G.NewBoxes);
 				Note(FString::Printf(TEXT("HASH act %d: before %s, after %s"), Generator()->GetAct(), *HashText(G.OldHash), *HashText(G.NewHash)));
+				// Brief 37: with the way out, the layout is the reference's (the four areas' first seeds, as tls.WallCheck's,
+				// tls.BackdropCheck's, tls.DoorCheck's and tls.LampCheck's): the dressing changes no plan.
+				const int64 Reference = HashAfter(Generator()->GetAct());
+				Check(G.NewHash == Reference, FString::Printf(TEXT("after: with the way out the layout is the reference's (hash %s, want %s)"), *HashText(G.NewHash), *HashText(Reference)));
 				CompareLayouts();
 				G.GapAfter = MeasureFloorGap(G.GapSamplesAfter);
 				Note(TEXT("floor after the fix: the largest gap ") + GWorstGap);
@@ -1041,8 +1455,13 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsExitCheckCommand(
 		"then with them (the hash, the rows and plan boxes that changed, the gap every metre of that corridor: none over 1 cm, the same shot). Every map: one exit "
 		"corridor, the route's last, straight and closed (floor, walls and ceiling every metre), the exit at the recipe's depth across the whole section, the run past "
 		"it, nothing rendered beyond its end and collision only stopping the player there, nothing placed in it; shots from its mouth with the flashlight and in a "
-		"scan; area 3: the twin AI's room right before it, its terminal set into the wall facing the entrance with SM_TwinTerminal, the Interact prompt from in front "
-		"of it, area 3's energy count, three shots; last, walking into the trigger starts the travel. Shots to Saved/Screenshots/Brief26."),
+		"scan; area 3: the twin AI's room right before it, its terminal set into the wall facing the entrance with SM_TwinTerminal (Brief 37: the new mesh's "
+		"triangles, the old box and collision box, the black plate within 1 cm of the desk's face on the mesh's triangles, its place against the reference), the "
+		"Interact prompt from in front of it, area 3's energy count against the reference; its conduits and cables (Brief 37: every run that reaches the terminal "
+		"ends within 5 cm of a socket, the sockets on the body's triangles, no run ends in the air, no piece enters the body but at a socket, none crosses a light "
+		"fixture or its post, the runs move no fixture; the doorway, the exit corridor's mouth and the 2 m in front of the terminal clear from the floor to 2.2 m, a "
+		"capsule swept along each; the pieces by kind, at most 150), the layout's hash against the reference; five shots to Saved/Screenshots/Brief37; last, walking "
+		"into the trigger starts the travel. Other shots to Saved/Screenshots/Brief26."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld*)
 	{
 		ExitDebug::Start(Args.Num() > 0 && FCString::Atoi(*Args[0]) != 0);
