@@ -57,6 +57,7 @@ namespace StdCook
 		AddSetting(Settings->KeyBindingRowWidgetClass.ToSoftObjectPath());
 		AddSetting(Settings->CreditsWidgetClass.ToSoftObjectPath());
 		AddSetting(Settings->Theme.ToSoftObjectPath());
+		AddSetting(Settings->TransitionMarkerSheet);
 
 		for (const FName& Package : Packages)
 		{

@@ -17,6 +17,11 @@ public:
 		SLATE_ATTRIBUTE(float, Alpha)
 		/** Brush of the marker image; null draws a plain rectangle. Must outlive the widget. */
 		SLATE_ARGUMENT(const FSlateBrush*, MarkerBrush)
+		/**
+		 * Brush of the marker's sheet of frames; with no resource the marker is drawn as without a sheet. Must outlive the
+		 * widget; its UV region and mirroring are set to the frame drawn.
+		 */
+		SLATE_ARGUMENT(FSlateBrush*, SheetBrush)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -30,4 +35,5 @@ private:
 	TAttribute<FStdTransitionProgress> Progress;
 	TAttribute<float> Alpha;
 	const FSlateBrush* MarkerBrush = nullptr;
+	FSlateBrush* SheetBrush = nullptr;
 };

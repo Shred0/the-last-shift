@@ -135,6 +135,7 @@ void UStdFlowSubsystem::BeginFadeOut()
 {
 	Progress.Reset(MinCoveredSeconds, bMarkerRightToLeft);
 	EnsureOverlay();
+	RefreshMarkerSheet();
 	SetInputBlocked(true);
 	SetState(EStdFlowState::FadingOut);
 }
@@ -335,6 +336,49 @@ bool UStdFlowSubsystem::IsTransitionMarkerShown() const
 	return UStdProjectSettings::Get()->bTransitionMarker && Progress.HasMarker() && IsOverlayVisible() && IsTransitioning();
 }
 
+bool UStdFlowSubsystem::HasMarkerSheet() const
+{
+	return SheetBrush.GetResourceObject() != nullptr && !UStdProjectSettings::Get()->TransitionMarkerSheet.IsNull();
+}
+
+bool UStdFlowSubsystem::IsTransitionMarkerSheetShown() const
+{
+	return IsTransitionMarkerShown() && HasMarkerSheet();
+}
+
+int32 UStdFlowSubsystem::GetTransitionMarkerFrame() const
+{
+	return IsTransitionMarkerSheetShown() ? FStdTransitionLayout::SheetFrame(*UStdProjectSettings::Get(), Progress) : INDEX_NONE;
+}
+
+FStdTransitionLayout UStdFlowSubsystem::ComputeTransitionLayout(const FVector2f& ScreenSize) const
+{
+	// The same inputs the overlay's widget reads.
+	return FStdTransitionLayout::Compute(*UStdProjectSettings::Get(), ScreenSize, IsTransitioning() ? Progress : FStdTransitionProgress(),
+		IsTransitioning() ? Alpha : 0.f, HasMarkerSheet());
+}
+
+void UStdFlowSubsystem::RefreshMarkerSheet()
+{
+	const UStdProjectSettings* Settings = UStdProjectSettings::Get();
+	const FSoftObjectPath Wanted = Settings->bTransitionMarker ? Settings->TransitionMarkerSheet : FSoftObjectPath();
+	if (Wanted == LoadedSheet)
+	{
+		return;
+	}
+	LoadedSheet = Wanted;
+	SheetBrush = FSlateBrush();
+	if (!Wanted.IsNull())
+	{
+		if (UObject* Sheet = StdSettings::LoadSettingAsset(Wanted, TEXT("TransitionMarkerSheet"), TEXT("(empty: no sheet)")))
+		{
+			SheetBrush.SetResourceObject(Sheet);
+			SheetBrush.ImageSize = Settings->TransitionMarkerSheetSize;
+			SheetBrush.DrawAs = ESlateBrushDrawType::Image;
+		}
+	}
+}
+
 float UStdFlowSubsystem::GetCoveredSeconds() const
 {
 	return CoveredSince >= 0.0 && Alpha >= 1.f ? static_cast<float>(FPlatformTime::Seconds() - CoveredSince) : 0.f;
@@ -354,6 +398,7 @@ void UStdFlowSubsystem::CoverNow()
 		CoveredSince = FPlatformTime::Seconds();
 		// A new covered period: whatever is held for is still loading.
 		Progress.Reset(State == EStdFlowState::Idle ? 0.f : MinCoveredSeconds, State != EStdFlowState::Idle && bMarkerRightToLeft);
+		RefreshMarkerSheet();
 	}
 	Alpha = 1.f;
 	FadeInDelayRemaining = UStdProjectSettings::Get()->FadeInDelay;
@@ -420,6 +465,7 @@ void UStdFlowSubsystem::EnsureOverlay()
 				.Progress_Lambda([WeakThis]() { return WeakThis.IsValid() && WeakThis->IsTransitioning() ? WeakThis->Progress : FStdTransitionProgress(); })
 				.Alpha_Lambda([WeakThis]() { return WeakThis.IsValid() && WeakThis->IsTransitioning() ? WeakThis->Alpha : 0.f; })
 				.MarkerBrush(&MarkerBrush)
+				.SheetBrush(&SheetBrush)
 			]
 		];
 

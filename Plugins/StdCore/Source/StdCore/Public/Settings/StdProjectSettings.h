@@ -197,6 +197,43 @@ public:
 	FSoftObjectPath TransitionMarkerImage;
 
 	/**
+	 * Optional animated marker: a texture holding a sheet of frames, TransitionMarkerSheetColumns wide and
+	 * TransitionMarkerSheetRows high, read row after row from the top left. Its first TransitionMarkerSheetFrames frames
+	 * play in order and loop at TransitionMarkerSheetFramesPerSecond, on the marker's own clock (the covered time the
+	 * marker has crossed), so the frames go on while the marker moves and hold while it stands. Drawn at
+	 * TransitionMarkerSheetSize, its bottom edge on the bar, its centre where the plain marker's centre is, tinted by
+	 * TransitionMarkerColor, and mirrored left to right when the marker crosses against the way the sheet faces. Takes the
+	 * place of TransitionMarkerImage and of the plain rectangle. Empty: the marker as without it. Added to the cook by the
+	 * plugin; read again at the start of every covered period.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (AllowedClasses = "/Script/Engine.Texture2D", EditCondition = "bTransitionMarker"))
+	FSoftObjectPath TransitionMarkerSheet;
+
+	/** Columns of frames in the sheet. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (ClampMin = "1", ClampMax = "64", EditCondition = "bTransitionMarker"))
+	int32 TransitionMarkerSheetColumns = 1;
+
+	/** Rows of frames in the sheet. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (ClampMin = "1", ClampMax = "64", EditCondition = "bTransitionMarker"))
+	int32 TransitionMarkerSheetRows = 1;
+
+	/** Frames the sheet holds (at most its columns times its rows; the cells after them are not played). */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (ClampMin = "1", ClampMax = "4096", EditCondition = "bTransitionMarker"))
+	int32 TransitionMarkerSheetFrames = 1;
+
+	/** Frames played in a second of the marker's clock. 0: the first frame only. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (ClampMin = "0.0", ClampMax = "120.0", EditCondition = "bTransitionMarker"))
+	float TransitionMarkerSheetFramesPerSecond = 12.f;
+
+	/** Width and height of the sheet's marker on screen (Slate units). */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (ClampMin = "1.0", ClampMax = "512.0", EditCondition = "bTransitionMarker"))
+	FVector2D TransitionMarkerSheetSize = FVector2D(64.0, 64.0);
+
+	/** The sheet's figure faces left as drawn (off: it faces right). It is mirrored whenever it would face away from the way the marker crosses. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Transitions|Marker Sheet", meta = (EditCondition = "bTransitionMarker"))
+	bool bTransitionMarkerSheetFacesLeft = false;
+
+	/**
 	 * With the style on (bUseStyle), the label and the progress bar of the covered screen take the style's accent
 	 * (StdUIStyle::GetAccentColor) instead of TransitionLabelColor and TransitionProgressBarColor; the label always takes
 	 * the style's font. The marker keeps its own colour.
