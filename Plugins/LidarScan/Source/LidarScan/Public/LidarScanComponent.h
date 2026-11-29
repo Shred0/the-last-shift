@@ -152,6 +152,12 @@ struct FLidarScanSlot
 	/** World time at which the scan was taken (the clock of the pulse and of the lines' growth). */
 	double StartWorldTime = 0.0;
 
+	/**
+	 * World time at which the scan's points were spawned (ActivateScanPoints): the start of their age, the clock of their
+	 * fade and of the reveal. Negative until they are.
+	 */
+	double PointsWorldTime = -1.0;
+
 	/** Last growth fraction of the lines pushed to the slot's system, negative when none. */
 	float PushedLinkGrowth = -1.f;
 
@@ -795,6 +801,49 @@ public:
 	 */
 	static bool MemoryRemovesPoint(const FVector& SurfacePosition, const FVector& Normal, const FLidarMemoryCapture& Own,
 		const FLidarMemoryCapture& Newer, TConstArrayView<float> NewerDepth, float Ratio, float Tolerance);
+
+	// --- Reveal (applied from the next scan) ---
+
+	/**
+	 * Reveal by distance: a scan's points appear in a front that spreads from the scan's origin. A point at distance d from
+	 * the capture origin is drawn from min(d / RevealSpeed, RevealMaxSeconds) after its scan's points appear, and not
+	 * before; a line is drawn once both of its points are, and grows from then over LinkSeconds as lines always grow. The
+	 * clock is the points' own age (the clock of their fade: world time, it stands still while the game is paused).
+	 * Captured points, injected points (by the distance of their own place) and lines follow the one front. Display only:
+	 * a point not yet revealed exists as before and is not drawn; what a scan captures, keeps, thins, cuts, injects and
+	 * links, and the clocks of its fades, do not change. With RevealSpeed or RevealMaxSeconds at 0 the reveal is off, and
+	 * the points, the lines, the counts and the pixels are those of a component without it. In cm a second.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lidar|Reveal", meta = (ClampMin = "0.0", ClampMax = "1000000.0", UIMin = "0.0", UIMax = "10000.0", Units = "CentimetersPerSecond"))
+	float RevealSpeed = 0.f;
+
+	/** Reveal: the latest a point of a scan appears, whatever its distance (0 = the reveal off). Applied from the next scan. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lidar|Reveal", meta = (ClampMin = "0.0", ClampMax = "10.0", UIMin = "0.0", UIMax = "2.0", Units = "s"))
+	float RevealMaxSeconds = 0.f;
+
+	/** Sets RevealSpeed and RevealMaxSeconds (clamped), from the next scan; either at 0 switches the reveal off. */
+	UFUNCTION(BlueprintCallable, Category = "Lidar|Reveal")
+	void SetReveal(float InSpeed, float InMaxSeconds);
+
+	/** True when the next scan reveals its points by distance (RevealSpeed and RevealMaxSeconds both above 0). */
+	UFUNCTION(BlueprintPure, Category = "Lidar|Reveal")
+	bool IsRevealOn() const;
+
+	/**
+	 * The reveal's rule as the point system applies it: the age at which a point at Distance (cm) from its scan's origin is
+	 * first drawn, min(Distance / Speed, MaxSeconds); 0 when the reveal is off (Speed or MaxSeconds at 0). A reference for
+	 * tests; the point system does not call it.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Lidar|Reveal")
+	static float GetRevealSeconds(float Distance, float Speed, float MaxSeconds);
+
+	/**
+	 * Age of an alive scan's points: the seconds its point system has simulated since they were spawned (the particles' own
+	 * age, the clock of their fade and of the reveal: it stands still while the game is paused, and a long frame advances it
+	 * by no more than Niagara lets one tick). -1 when no alive scan has that index or its points have not been spawned yet.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Lidar|Reveal")
+	float GetScanPointAge(int32 ScanIndex) const;
 
 	// --- Injected (applied on the next scan) ---
 

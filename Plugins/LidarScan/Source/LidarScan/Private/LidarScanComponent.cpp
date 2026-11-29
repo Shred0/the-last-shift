@@ -229,7 +229,27 @@
  * second renderer: lines never show through geometry, whatever OccludedIntensity. Its emissive is Color.rgb * Color.a
  * where UV.y <= g / 2 or UV.y >= 1 - g / 2, g = DynamicMaterialParameter.x (all of it at g >= 0.999): a line grows from
  * both of its points toward its middle. User.LinkGrowth = (world time since the scan) / LinkSeconds, clamped to [0, 1]: the
- * pulse's clock, so it stands still behind the pause menu, and older scans stay at 1.
+ * pulse's clock, so it stands still behind the pause menu, and older scans stay at 1. With the reveal on (below) a line is
+ * not drawn before both of its points are, and grows from then: g = saturate((Age - Tline) / LinkSecondsOfScan) in place of
+ * User.LinkGrowth.
+ *
+ * Reveal (RevealSpeed > 0 and RevealMaxSeconds > 0; off by default). Display only, in the update of each emitter, on the
+ * clock the scan's display already has: Particles.Age, the age of the particle since the scan's burst spawned it (the clock
+ * of the age fade; world time, so it stands still while the game is paused). Three per-scan user parameters, set in Scan()
+ * with the capture's values and never pushed per frame: User.RevealSpeed (cm/s) and User.RevealMaxSeconds, both 0 when the
+ * reveal is off, and User.LinkSecondsOfScan (LinkSeconds at the scan, read only while the reveal is on). With
+ *   On = User.RevealSpeed > 0 && User.RevealMaxSeconds > 0,
+ *   T(d) = min(d / max(User.RevealSpeed, 0.001), User.RevealMaxSeconds),
+ * a particle is drawn with SpriteSize 0 (no pixel, in both renderers) while On && Particles.Age < Tp, where
+ *   Tp = T(length(Particles.LidarSurfacePosition - User.CaptureOrigin))     (Points: the captured sample; Injected: P,
+ *                                                                            the point's own place, before its tremor),
+ *   Tline = T(max(length(LidarLinkA - CaptureOrigin), length(LidarLinkB - CaptureOrigin)))     (Lines: both ends);
+ * the factor is exactly 1 otherwise, so with the reveal off (or once a particle's time has come) its size, and every pixel,
+ * are those of a system without it. Lines: DynamicMaterialParameter.x = On ? (User.LinkSecondsOfScan > 0 ? saturate((Age -
+ * Tline) / LinkSecondsOfScan) : 1) : User.LinkGrowth. Nothing else reads the reveal: the spawn (capture, thinning, kills,
+ * channels, the sample export), the memory test, the age fade and the transient fades (Particles.Age, ScanRealAge,
+ * SupersededAge), the counts and the links are unchanged. ULidarScanComponent::GetRevealSeconds is T on the CPU and
+ * GetScanPointAge the clock (the slot's system age since ActivateScanPoints re-ran its burst), for tests.
  *
  * Scan memory (MemoryRatio > 0). When a scan's points are activated (ActivateScanPoints, the frame they appear in), every
  * other alive scan that is older and not fading out gets the new scan's capture: User.MemoryDepthTextureDI (texture interface
@@ -379,6 +399,9 @@ namespace LidarScanParams
 	static const FName InjectedBehindWeight(TEXT("User.InjectedBehindWeight"));
 	static const FName InjectedMotion(TEXT("User.InjectedMotion"));
 	static const FName InjectedMotionSeconds(TEXT("User.InjectedMotionSeconds"));
+	static const FName RevealSpeed(TEXT("User.RevealSpeed"));
+	static const FName RevealMaxSeconds(TEXT("User.RevealMaxSeconds"));
+	static const FName LinkSecondsOfScan(TEXT("User.LinkSecondsOfScan"));
 	static const FName PointMaterial(TEXT("User.PointMaterial"));
 	static const FName OcclusionDisplay(TEXT("User.OcclusionDisplay"));
 
@@ -446,6 +469,13 @@ struct FLidarLinkJob
 	std::atomic<int32> State{ WaitingSpawn };
 	std::atomic<bool> bPollInFlight{ false };
 };
+
+namespace LidarScanReveal
+{
+	/** Mirrors of the UPROPERTY clamps of RevealSpeed (cm/s) and RevealMaxSeconds: Blueprint and C++ writes bypass them. */
+	static constexpr float MaxSpeed = 1000000.f;
+	static constexpr float MaxSeconds = 10.f;
+}
 
 namespace LidarScanLinkTiming
 {
@@ -877,6 +907,13 @@ void ULidarScanComponent::Scan()
 	Slot.StartRealTime = World ? World->GetRealTimeSeconds() : 0.0;
 	Slot.StartWorldTime = World ? World->GetTimeSeconds() : 0.0;
 	Slot.SupersededRealTime = -1.0;
+	Slot.PointsWorldTime = -1.0;
+
+	// Reveal: per scan, never per frame (the update reads the particles' own age). Both 0 when off.
+	const bool bReveal = IsRevealOn();
+	Points->SetVariableFloat(LidarScanParams::RevealSpeed, bReveal ? FMath::Clamp(RevealSpeed, 0.f, LidarScanReveal::MaxSpeed) : 0.f);
+	Points->SetVariableFloat(LidarScanParams::RevealMaxSeconds, bReveal ? FMath::Clamp(RevealMaxSeconds, 0.f, LidarScanReveal::MaxSeconds) : 0.f);
+	Points->SetVariableFloat(LidarScanParams::LinkSecondsOfScan, FMath::Clamp(LinkSeconds, 0.f, 10.f));
 
 	// The values the scan memory reads of this capture, as pushed to the slot's system above.
 	Slot.MemoryCapture.Context = Slot.Context;
@@ -1253,13 +1290,15 @@ bool ULidarScanComponent::ReadNewestScanDepth(TArray<float>& OutDepth, int32& Ou
 
 void ULidarScanComponent::ActivateScanPoints(int32 ScanIndex)
 {
-	for (const FLidarScanSlot& Slot : Slots)
+	for (FLidarScanSlot& Slot : Slots)
 	{
 		if (Slot.ScanIndex == ScanIndex && Slot.Points)
 		{
 			// Re-runs the one-shot spawn burst. The slot holds no particles here: it is new, was released by ClearScans,
 			// or its previous scan was evicted by Scan(); a reset alone would not remove them.
 			Slot.Points->Activate(true);
+			const UWorld* World = GetWorld();
+			Slot.PointsWorldTime = World ? World->GetTimeSeconds() : 0.0;
 			break;
 		}
 	}
@@ -1528,6 +1567,7 @@ void ULidarScanComponent::ReleaseSlot(FLidarScanSlot& Slot)
 	Slot.FadeOutElapsed = 0.f;
 	Slot.WarmUntilRealTime = -1.0;
 	Slot.bInjectedMotion = false;
+	Slot.PointsWorldTime = -1.0;
 }
 
 void ULidarScanComponent::ApplyLiveSettings()
@@ -1872,6 +1912,47 @@ namespace LidarScanMemory
 			}
 		}
 	}
+}
+
+void ULidarScanComponent::SetReveal(float InSpeed, float InMaxSeconds)
+{
+	RevealSpeed = FMath::Clamp(InSpeed, 0.f, LidarScanReveal::MaxSpeed);
+	RevealMaxSeconds = FMath::Clamp(InMaxSeconds, 0.f, LidarScanReveal::MaxSeconds);
+}
+
+bool ULidarScanComponent::IsRevealOn() const
+{
+	return FMath::Clamp(RevealSpeed, 0.f, LidarScanReveal::MaxSpeed) > 0.f && FMath::Clamp(RevealMaxSeconds, 0.f, LidarScanReveal::MaxSeconds) > 0.f;
+}
+
+float ULidarScanComponent::GetRevealSeconds(float Distance, float Speed, float MaxSeconds)
+{
+	const float S = FMath::Clamp(Speed, 0.f, LidarScanReveal::MaxSpeed);
+	const float M = FMath::Clamp(MaxSeconds, 0.f, LidarScanReveal::MaxSeconds);
+	if (S <= 0.f || M <= 0.f)
+	{
+		return 0.f;
+	}
+	// The point system's expression: min(d / max(speed, 0.001), max seconds).
+	return FMath::Min(FMath::Max(Distance, 0.f) / FMath::Max(S, 0.001f), M);
+}
+
+float ULidarScanComponent::GetScanPointAge(int32 ScanIndex) const
+{
+	for (const FLidarScanSlot& Slot : Slots)
+	{
+		if (Slot.IsActive() && Slot.ScanIndex == ScanIndex)
+		{
+			if (Slot.PointsWorldTime < 0.0 || !Slot.Points)
+			{
+				return -1.f;
+			}
+			// The system's own age: reset when the points are spawned (Activate(true)), advanced by every tick it simulates.
+			const FNiagaraSystemInstanceControllerConstPtr Controller = static_cast<const UNiagaraComponent*>(Slot.Points.Get())->GetSystemInstanceController();
+			return Controller.IsValid() ? Controller->GetAge() : -1.f;
+		}
+	}
+	return -1.f;
 }
 
 void ULidarScanComponent::SetMemory(float InRatio, float InTolerance)

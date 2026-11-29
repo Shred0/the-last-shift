@@ -306,6 +306,30 @@ struct THELASTSHIFT_API FScanMemory
 };
 
 /**
+ * The scan's wave, in one place: a scan's points appear in a front that spreads from the player at SpeedMetresPerSecond,
+ * and every point is drawn by MaxSeconds after the scan at the latest (the lidar's reveal by distance). Display only: what
+ * the game decides at a scan (the entity's sighting, the residues, the sound, the cooldown, the beat) is decided at its
+ * instant. The scan director pushes these values to the lidar before every scan; nothing copies them. Either at 0 switches
+ * the wave off. The values live in Config/DefaultGame.ini; the C++ defaults are only a fallback for a missing ini entry
+ * (the wave off).
+ */
+USTRUCT(BlueprintType)
+struct THELASTSHIFT_API FScanReveal
+{
+	GENERATED_BODY()
+
+	/** Speed of the front, in metres a second; 0 = the wave off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Reveal", meta = (ClampMin = "0.0", ClampMax = "10000.0", Units = "MetersPerSecond"))
+	float SpeedMetresPerSecond = 0.f;
+
+	/** The latest a point of a scan appears, whatever its distance; 0 = the wave off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Reveal", meta = (ClampMin = "0.0", ClampMax = "10.0", Units = "s"))
+	float MaxSeconds = 0.f;
+
+	bool IsOn() const { return SpeedMetresPerSecond > 0.f && MaxSeconds > 0.f; }
+};
+
+/**
  * Every colour of the suit's text, in one place: the home AI's messages, the twin AI's messages, the translation of the
  * logs at a terminal, and the voices of the full-screen text scenes (prologue, endings). Barcode bars take the colour of
  * their voice. None of them is a scan colour. The values live in Config/DefaultGame.ini; the C++ defaults are only a
@@ -1155,6 +1179,10 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability")
 	FScanMemory ScanMemory;
 
+	/** The scan's wave: the front's speed and the latest a point appears. The one owner of those values. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability")
+	FScanReveal ScanReveal;
+
 	/**
 	 * The modelled body of the power terminals (SM_TerminalBody: 40 x 60 x 120 cm, pivot at its base centre, front +X, a
 	 * collision box of that size). The one owner of the reference: every terminal with bModelledBody shows it.
@@ -1602,6 +1630,9 @@ public:
 
 	/** ScanMemory of the project settings (clamped where it is pushed, by the lidar). */
 	static const FScanMemory& GetScanMemory() { return Get()->ScanMemory; }
+
+	/** ScanReveal of the project settings (clamped where it is pushed, by the lidar). */
+	static const FScanReveal& GetScanReveal() { return Get()->ScanReveal; }
 
 	/** InteractableScanChannel of the project settings, clamped to [1, 4]. */
 	static int32 GetInteractableScanChannel() { return FMath::Clamp(Get()->InteractableScanChannel, 1, 4); }
