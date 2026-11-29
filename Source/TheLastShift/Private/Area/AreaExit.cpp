@@ -9,7 +9,9 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Run/RunSubsystem.h"
+#include "Time/HomeStateSubsystem.h"
 #include "Time/TimeStateSubsystem.h"
+#include "TimerManager.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AreaExit)
 
@@ -64,11 +66,31 @@ void AAreaExit::TryTravel()
 	const UTimeStateSubsystem* Time = World->GetSubsystem<UTimeStateSubsystem>();
 	if (Time && Time->IsStopped())
 	{
-		UE_LOG(LogArea, Log, TEXT("%s: player inside while Stopped: no travel until Resume."), *GetName());
+		// Brief 53: the player in the trigger while Stopped ends the Stop as the player's own Resume would, then travels
+		// (next tick: never inside the time state's or the movement's own broadcast). Past the exit only, the Resume travels.
+		if (Volume->IsOverlappingActor(Pawn) && AAreaGenerator::IsAreaReady(World))
+		{
+			if (!bResumePending)
+			{
+				UE_LOG(LogArea, Log, TEXT("%s: player inside while Stopped: the Stop ends as on a Resume, then the travel."), *GetName());
+				bResumePending = true;
+				World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &AAreaExit::ResumeForTravel));
+			}
+		}
+		else
+		{
+			UE_LOG(LogArea, Log, TEXT("%s: player past it while Stopped: no travel until Resume."), *GetName());
+		}
 		return;
 	}
 	if (!AAreaGenerator::IsAreaReady(World))
 	{
+		return;
+	}
+	// A Resume's graze jump may have lost the run: the loss comes, no travel.
+	if (const UHomeStateSubsystem* Home = UHomeStateSubsystem::Get(this); Home && Home->IsRunLost())
+	{
+		UE_LOG(LogArea, Log, TEXT("%s: the run is lost: no travel."), *GetName());
 		return;
 	}
 	URunSubsystem* Run = URunSubsystem::Get(this);
@@ -77,6 +99,8 @@ void AAreaExit::TryTravel()
 	if (bTestHoldTravel)
 	{
 		++TestTravelRequests;
+		bTestLastRequestStopped = Time && Time->IsStopped();
+		TestLastRequestFrame = GFrameCounter;
 		UE_LOG(LogArea, Log, TEXT("%s: the travel is held by a test (%d requests)."), *GetName(), TestTravelRequests);
 		return;
 	}
@@ -107,9 +131,41 @@ bool AAreaExit::IsAtOrPastExit(const APawn* Pawn) const
 	return Local.X >= -Extent.X && Local.X <= Extent.X + Past && FMath::Abs(Local.Y) <= Extent.Y && FMath::Abs(Local.Z) <= Extent.Z;
 }
 
+void AAreaExit::ResumeForTravel()
+{
+	bResumePending = false;
+	UWorld* World = GetWorld();
+	UTimeStateSubsystem* Time = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	if (!Time || !Time->IsStopped() || bTriggered || !bExitEnabled)
+	{
+		return;
+	}
+	const APlayerController* Controller = World->GetFirstPlayerController();
+	const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
+	if (!Pawn || !Volume->IsOverlappingActor(Pawn))
+	{
+		return;
+	}
+	if (Time->IsRunFrozen())
+	{
+		// Behind the pause menu the player's Resume is refused too: again once the run goes on.
+		bResumePending = true;
+		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &AAreaExit::ResumeForTravel));
+		return;
+	}
+	// The player's own Resume (UTimeStateSubsystem::Toggle while Stopped): its graze, its jump, its loss and its sound happen
+	// within it, as on any Resume. The travel only after it returns, unless that jump lost the run.
+	UE_LOG(LogArea, Log, TEXT("%s: the Stop ends as the player's Resume would (the pawn in the trigger)."), *GetName());
+	bResumingForTravel = true;
+	Time->Resume(EStopExitReason::Resumed);
+	bResumingForTravel = false;
+	TryTravel();
+}
+
 void AAreaExit::HandleTimeStateChanged(ETimeState NewState, ETimeState OldState, EStopExitReason Reason)
 {
-	if (NewState == ETimeState::Normal)
+	// A Stop begun with the pawn in the trigger ends as on a Resume (deferred to the next tick by TryTravel).
+	if ((NewState == ETimeState::Normal && !bResumingForTravel) || NewState == ETimeState::Stopped)
 	{
 		TryTravel();
 	}

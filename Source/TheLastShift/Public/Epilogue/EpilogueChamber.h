@@ -45,8 +45,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnEpilogueChamberStateChanged, EEpi
  * way home's door's rule, the engineer's lines counting as rows) the terminal is let offer the choice. The choice made
  * in its dialog starts the aftermath: for ChoiceAftermathSeconds the hall answers it (Inject: the battery is fed, its
  * glow and the monitors rising, AChamberBattery; Open: the structure lets go, the glow, the rings and the monitors going
- * out, the hall's lights falling to AftermathLightShare of their level, here, and the lock's door opening), each reaching
- * its end state at the aftermath's end; then the hall holds still as the aftermath left it for AftermathHoldSeconds, and
+ * out and the lock's door opening), each reaching its end state at the aftermath's end; then the hall holds still as the
+ * aftermath left it for AftermathHoldSeconds, but for its lights (Brief 53: after Open they fall steadily from their level
+ * to nothing, here, across the aftermath and into the hold, out AftermathLightsOutLeadSeconds before the ending opens), and
  * then its ending is asked for (URunSubsystem::TravelToChosenEnding). From the choice on nothing in the hall answers the player.
  * Every wait stands still while Stopped and behind the pause menu; an ending's travel is asked in Normal time only.
  * Nothing is carried across maps.
@@ -93,9 +94,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Chamber", meta = (Units = "s"))
 	float GetLockStartRunSeconds() const { return static_cast<float>(LockStartRun); }
 
-	/** Brief 36B: the share of their level the hall's lights show now (1 but in Open's aftermath). */
+	/** Brief 36B: the share of their level the hall's lights show now (1 but after Open). */
 	UFUNCTION(BlueprintPure, Category = "Chamber")
 	float GetLightShare() const { return LightShare; }
+
+	/** Brief 53: after Open, the share the lights' fall gives now (1 before the choice and after Inject). */
+	UFUNCTION(BlueprintPure, Category = "Chamber")
+	float GetLightsFallShare() const;
+
+	/** Brief 53: the aftermath's clock at which the lights are out after Open: aftermath + hold - the lead, at least 0. */
+	UFUNCTION(BlueprintPure, Category = "Chamber", meta = (Units = "s"))
+	static float GetLightsOutSeconds();
 
 	/** Brief 36B: the hall's lights (every light of the map), at their level when play began. */
 	int32 GetLightCount() const { return Lights.Num(); }

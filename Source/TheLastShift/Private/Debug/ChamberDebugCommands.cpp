@@ -43,6 +43,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Light.h"
+#include "Look/LightFixture.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -300,8 +301,8 @@ namespace ChamberDebug
 		bool bWasInChamber = false;
 		/** tls.Chamber.Flicker: no fixture installed, the save not touched. */
 		bool bNoSaveTouch = false;
-		/** Where the shots go (Saved/Screenshots/<folder>): tls.ChamberCheck's Brief44, tls.Chamber.Flicker's Brief48. */
-		FString ShotFolder = TEXT("Brief44");
+		/** Where the shots go (Saved/Screenshots/<folder>): tls.ChamberCheck's Brief53 (Brief44 before), tls.Chamber.Flicker's Brief48. */
+		FString ShotFolder = TEXT("Brief53");
 		// Brief 36B: the hall.
 		TArray<FVector> Route;
 		int32 RouteNext = -1;
@@ -337,6 +338,25 @@ namespace ChamberDebug
 		/** The hall as the aftermath left it, read when the hold began. */
 		float HoldGlow = 0.f, HoldLights = 0.f, HoldHum = 0.f, HoldRings = 0.f, HoldGauge = 0.f;
 		int32 HoldLit = 0;
+		/** Brief 53: after Open, the hall's lights, plates and rack lights sampled every frame from the choice to the ending. */
+		double LightsChoiceRun = -2.0;
+		TMap<TWeakObjectPtr<ULightComponent>, float> LightLast;
+		int32 LightCount = 0;
+		int32 LightSamples = 0;
+		int32 LightRises = 0;
+		float LightWorstRise = 0.f;
+		double LightsOutRun = -1.0;
+		int32 LightsBackOn = 0;
+		int32 PlatesAfterOut = 0;
+		int32 PlatesBeforeOut = 0;
+		double MonitorsBlackRun = -1.0;
+		int32 RackAfterBlack = 0;
+		double RackLastOnRun = -1.0;
+		float ShareAtChoice = -1.f;
+		float ShareAtHold = -1.f;
+		float SavedLead = 0.5f;
+		float StopShareA = -1.f;
+		float StopShareB = -1.f;
 		/** The ring test: the ring, its turn at the first pose, the pose, and its captures there. */
 		int32 RingIndex = -1;
 		float RingTurnStart = 0.f;
@@ -571,6 +591,7 @@ namespace ChamberDebug
 		Mutable->ChoiceTerminalReachCm = GRun.SavedReach;
 		Mutable->ChoiceAftermathSeconds = GRun.SavedAftermath;
 		Mutable->AftermathHoldSeconds = GRun.SavedAftermathHold;
+		Mutable->AftermathLightsOutLeadSeconds = GRun.SavedLead;
 		Mutable->Audio.ChamberHum = GRun.SavedHum;
 		AChamberBattery::SetSessionBattery(-1.f);
 		if (AChamberBattery* B = AChamberBattery::Find(W()))
@@ -615,6 +636,102 @@ namespace ChamberDebug
 
 	static UInteractPromptWidget* Prompt() { return FindWidget<UInteractPromptWidget>(); }
 	static UResidueCollectCueWidget* Cue() { return FindWidget<UResidueCollectCueWidget>(); }
+
+	/**
+	 * Brief 53: after Open, every frame from the choice to the ending's travel: each light of the hall (every light component
+	 * of the map but the pawn's, the chamber's own list) never above its level of the frame before; the first frame all of
+	 * them are at nothing, and none above it after; the lit plates shown from then on; the last monitor black (none lit in
+	 * Normal time), and the racks' lights shown from then on.
+	 */
+	static void SampleOpenLights(const AEpilogueChamber* C, double Now)
+	{
+		if (!C || C->GetAftermathEnding() != TEXT("Open") || C->GetEndingRunSeconds() >= 0.f)
+		{
+			return;
+		}
+		if (!FMath::IsNearlyEqual(GRun.LightsChoiceRun, static_cast<double>(C->GetChosenRunSeconds())))
+		{
+			GRun.LightsChoiceRun = C->GetChosenRunSeconds();
+			GRun.LightLast.Reset();
+			GRun.LightCount = GRun.LightSamples = GRun.LightRises = GRun.LightsBackOn = GRun.PlatesAfterOut = GRun.PlatesBeforeOut = GRun.RackAfterBlack = 0;
+			GRun.LightWorstRise = 0.f;
+			GRun.LightsOutRun = GRun.MonitorsBlackRun = GRun.RackLastOnRun = -1.0;
+			GRun.ShareAtChoice = C->GetLightShare();
+			GRun.ShareAtHold = -1.f;
+		}
+		++GRun.LightSamples;
+		bool bAllOut = true;
+		int32 Count = 0;
+		for (TObjectIterator<ULightComponent> It; It; ++It)
+		{
+			if (It->GetWorld() != W() || !It->IsRegistered() || Cast<APawn>(It->GetOwner()))
+			{
+				continue;
+			}
+			++Count;
+			const float I = It->Intensity;
+			if (const float* Last = GRun.LightLast.Find(*It); Last && I > *Last + 1.e-3f)
+			{
+				++GRun.LightRises;
+				GRun.LightWorstRise = FMath::Max(GRun.LightWorstRise, I - *Last);
+			}
+			GRun.LightLast.Add(*It, I);
+			bAllOut &= I <= 0.f;
+		}
+		GRun.LightCount = Count;
+		if (C->GetChamberState() != EEpilogueChamberState::Aftermath && GRun.ShareAtHold < 0.f)
+		{
+			GRun.ShareAtHold = C->GetLightShare();
+		}
+		if (bAllOut && GRun.LightsOutRun < 0.0)
+		{
+			GRun.LightsOutRun = Now;
+		}
+		GRun.LightsBackOn += GRun.LightsOutRun >= 0.0 && !bAllOut ? 1 : 0;
+		bool bPlate = false;
+		for (TActorIterator<ALightFixture> It(W()); It; ++It)
+		{
+			bPlate |= It->IsLit();
+		}
+		(GRun.LightsOutRun >= 0.0 ? GRun.PlatesAfterOut : GRun.PlatesBeforeOut) += bPlate ? 1 : 0;
+		const APrologueMonitorRoom* M = First<APrologueMonitorRoom>();
+		const UTimeStateSubsystem* T = Time();
+		if (M && T && !T->IsStopped() && M->GetLitShownCount() == 0 && GRun.MonitorsBlackRun < 0.0 && C->GetAftermathAlpha() > 0.f)
+		{
+			GRun.MonitorsBlackRun = Now;
+		}
+		const int32 Rack = M && M->AreLightsShown() ? M->GetLightsOnCount() : 0;
+		if (Rack > 0)
+		{
+			GRun.RackLastOnRun = Now;
+		}
+		if (GRun.MonitorsBlackRun >= 0.0)
+		{
+			GRun.RackAfterBlack = FMath::Max(GRun.RackAfterBlack, Rack);
+		}
+	}
+
+	/** Brief 53: Open's lights judged once the ending is asked (Lead: the session's AftermathLightsOutLeadSeconds). */
+	static void CheckOpenLights(const FString& L)
+	{
+		const AEpilogueChamber* C = Chamber();
+		const float Lead = Settings()->GetAftermathLightsOutLeadSeconds();
+		const float Before = GRun.LightsOutRun >= 0.0 ? static_cast<float>(C->GetEndingRunSeconds() - GRun.LightsOutRun) : -1.f;
+		const float Slack = 2.f * GRun.AftermathLongestFrame + 0.02f;
+		Check(GRun.LightSamples > 0 && GRun.LightCount > 0 && GRun.LightRises == 0,
+			FString::Printf(TEXT("%s: sampled every frame (%d frames) from the choice, the level of each of the hall's %d lights never rises (%d rises, largest %.4f)"),
+				*L, GRun.LightSamples, GRun.LightCount, GRun.LightRises, GRun.LightWorstRise));
+		Check(GRun.LightsOutRun >= 0.0 && FMath::Abs(Before - Lead) <= Slack && GRun.LightsBackOn == 0,
+			FString::Printf(TEXT("%s: every light at nothing %.3f s of the run's clock before the ending opens (AftermathLightsOutLeadSeconds %.2f; within two frames, its longest %.3f s), %.3f s after the choice, and stays there (%d frames with a light back on)"),
+				*L, Before, Lead, GRun.AftermathLongestFrame, GRun.LightsOutRun >= 0.0 ? GRun.LightsOutRun - C->GetChosenRunSeconds() : -1.0, GRun.LightsBackOn));
+		Check(GRun.PlatesAfterOut == 0 && GRun.PlatesBeforeOut > 0,
+			FString::Printf(TEXT("%s: no lit plate shown from then on (%d frames; lit plates shown before it in %d frames, dimming with their lights)"), *L, GRun.PlatesAfterOut, GRun.PlatesBeforeOut));
+		Check(GRun.MonitorsBlackRun >= 0.0 && GRun.RackAfterBlack == 0 && GRun.RackLastOnRun >= 0.0 && GRun.RackLastOnRun <= GRun.MonitorsBlackRun,
+			FString::Printf(TEXT("%s: after the last monitor is black (%.3f s after the choice) the racks' lights shown are 0 and stay 0 until the ending (at most %d shown); the last went out %.3f s after the choice"),
+				*L, GRun.MonitorsBlackRun - C->GetChosenRunSeconds(), GRun.RackAfterBlack, GRun.RackLastOnRun - C->GetChosenRunSeconds()));
+		Note(FString::Printf(TEXT("%s NUMBERS the lights' share: %.3f at the choice, %.3f at the aftermath's end, 0 from %.3f s after the choice (the lead), %.3f at the ending"),
+			*L, GRun.ShareAtChoice, GRun.ShareAtHold, GRun.LightsOutRun - C->GetChosenRunSeconds(), C->GetLightShare()));
+	}
 
 	static void Sample()
 	{
@@ -699,6 +816,7 @@ namespace ChamberDebug
 				GRun.LightsOnMin = FMath::Min(GRun.LightsOnMin, Room->GetLightsOnCount());
 				GRun.LightsOnMax = FMath::Max(GRun.LightsOnMax, Room->GetLightsOnCount());
 			}
+			SampleOpenLights(C, Now);
 		}
 	}
 
@@ -2351,15 +2469,21 @@ namespace ChamberDebug
 			{
 				Check(B->GetGlowLevel() > Look.GlowLevelFull && M->GetScreenLevel() >= 0.999f && M->GetLitShownCount() == M->GetLitPlates().Num(),
 					FString::Printf(TEXT("%s: the glow above GlowLevelFull (%.2f > %.2f), the gauges full (%.3f)"), *L, B->GetGlowLevel(), Look.GlowLevelFull, M->GetScreenLevel()));
+				// Brief 53: Inject as before: the hall's lights at their level, the racks' lights blinking.
+				Check(FMath::IsNearlyEqual(C->GetLightShare(), 1.f) && M->AreLightsShown() && M->GetLightsOnCount() > 0,
+					FString::Printf(TEXT("%s: the hall's lights at their level (share %.3f) and the racks' lights shown (%d on)"), *L, C->GetLightShare(), M->GetLightsOnCount()));
 				Check(Aud()->GetHumVolume() > A.GetVolume(EGameSound::ChamberHum) * A.GetHumVolumeFull() && Aud()->GetHumPitch() > A.GetHumPitchFull(),
 					FString::Printf(TEXT("%s: the hum above its full values (volume %.3f, pitch %.3f)"), *L, Aud()->GetHumVolume(), Aud()->GetHumPitch()));
 			}
 			else
 			{
+				// Brief 53: the lights on their one fall to nothing (out AftermathLightsOutLeadSeconds before the ending), not at a share.
+				const float Out = AEpilogueChamber::GetLightsOutSeconds();
+				const float Want = Out > 0.f ? FMath::Clamp(1.f - Took / Out, 0.f, 1.f) : 0.f;
 				Check(B->GetGlowLevel() < 0.01f * Look.GlowLevelFull && B->GetRingSpeed() < 0.01f * FMath::Max(Look.RingDegreesPerSecond, 0.01f) && M->GetLitShownCount() == 0
-					&& FMath::Abs(C->GetLightShare() - Settings()->GetAftermathLightShare()) <= 0.02f && C->LockPanel->IsFullyOpen() && C->EntryDoor->IsOpen(),
-					FString::Printf(TEXT("%s: the glow at nothing (%.3f), the rings still (%.3f deg/s), every monitor black (%d lit), the lights at %.3f (AftermathLightShare %.2f), the lock's panel and door open (%d, %d)"),
-						*L, B->GetGlowLevel(), B->GetRingSpeed(), M->GetLitShownCount(), C->GetLightShare(), Settings()->GetAftermathLightShare(), C->LockPanel->IsFullyOpen() ? 1 : 0, C->EntryDoor->IsOpen() ? 1 : 0));
+					&& FMath::Abs(C->GetLightShare() - Want) <= 0.03f && C->LockPanel->IsFullyOpen() && C->EntryDoor->IsOpen(),
+					FString::Printf(TEXT("%s: the glow at nothing (%.3f), the rings still (%.3f deg/s), every monitor black (%d lit), the lights at %.3f on their fall (%.3f: out %.2f s after the choice), the lock's panel and door open (%d, %d)"),
+						*L, B->GetGlowLevel(), B->GetRingSpeed(), M->GetLitShownCount(), C->GetLightShare(), Want, Out, C->LockPanel->IsFullyOpen() ? 1 : 0, C->EntryDoor->IsOpen() ? 1 : 0));
 				Check(Aud()->GetHumVolume() < 0.001f, FString::Printf(TEXT("%s: the hum at silence (volume %.4f)"), *L, Aud()->GetHumVolume()));
 			}
 			GRun.HoldGlow = B->GetGlowLevel();
@@ -2378,16 +2502,18 @@ namespace ChamberDebug
 		{
 			const AEpilogueChamber* C = Chamber();
 			return C->GetChamberState() != EEpilogueChamberState::Hold || RunNow() - C->GetHoldStartRunSeconds() >= Settings()->GetAftermathHoldSeconds() - 0.25f;
-		}, 40.f, [L]()
+		}, 40.f, [L, Ending]()
 		{
 			const AEpilogueChamber* C = Chamber();
 			const AChamberBattery* B = Bat();
 			const APrologueMonitorRoom* M = Mon();
-			const bool bSame = FMath::IsNearlyEqual(B->GetGlowLevel(), GRun.HoldGlow, 1.e-4f) && FMath::IsNearlyEqual(C->GetLightShare(), GRun.HoldLights, 1.e-4f)
+			// Brief 53: after Open the lights alone go on falling through the hold (never above where the aftermath left them).
+			const bool bLights = Ending == TEXT("Open") ? C->GetLightShare() <= GRun.HoldLights + 1.e-4f : FMath::IsNearlyEqual(C->GetLightShare(), GRun.HoldLights, 1.e-4f);
+			const bool bSame = FMath::IsNearlyEqual(B->GetGlowLevel(), GRun.HoldGlow, 1.e-4f) && bLights
 				&& FMath::IsNearlyEqual(Aud()->GetHumVolume(), GRun.HoldHum, 0.005f) && FMath::IsNearlyEqual(B->GetRingSpeed(), GRun.HoldRings, 1.e-4f)
 				&& FMath::IsNearlyEqual(M->GetScreenLevel(), GRun.HoldGauge, 1.e-4f) && M->GetLitShownCount() == GRun.HoldLit;
 			Check(C->GetChamberState() == EEpilogueChamberState::Hold && C->GetEndingRunSeconds() < 0.f && TopScene() == nullptr && GRun.AftermathPrompts == 0 && bSame,
-				FString::Printf(TEXT("%s: through the hold the hall stays as the aftermath left it (glow %.3f, lights %.3f, hum %.3f, rings %.3f deg/s, gauges %.3f, %d monitors lit) and nothing answers (%d prompt frames, no scene)"),
+				FString::Printf(TEXT("%s: through the hold the hall stays as the aftermath left it, but for the lights after Open, falling (glow %.3f, lights %.3f, hum %.3f, rings %.3f deg/s, gauges %.3f, %d monitors lit) and nothing answers (%d prompt frames, no scene)"),
 					*L, B->GetGlowLevel(), C->GetLightShare(), Aud()->GetHumVolume(), B->GetRingSpeed(), M->GetScreenLevel(), M->GetLitShownCount(), GRun.AftermathPrompts));
 			return 0.f;
 		}));
@@ -2403,6 +2529,10 @@ namespace ChamberDebug
 			Check(Took >= Want - 0.02f && Took <= Want + Slack && Held >= Settings()->GetAftermathHoldSeconds() - 0.02f - GRun.AftermathLongestFrame,
 				FString::Printf(TEXT("%s: the ending asked %.3f s of the run's clock after the choice and %.3f s after the hold began (ChoiceAftermathSeconds %.2f + AftermathHoldSeconds %.2f; within two frames, its longest %.3f s)"),
 					*L, Took, Held, Settings()->GetChoiceAftermathSeconds(), Settings()->GetAftermathHoldSeconds(), GRun.AftermathLongestFrame));
+			if (Ending == TEXT("Open"))
+			{
+				CheckOpenLights(L);
+			}
 			GRun.AftermathLongestFrame = 0.f;
 			GRun.AftermathLastRun = -1.0;
 			if (Ending == TEXT("Open"))
@@ -3025,6 +3155,7 @@ namespace ChamberDebug
 		GRun.SavedReach = Settings()->ChoiceTerminalReachCm;
 		GRun.SavedAftermath = Settings()->ChoiceAftermathSeconds;
 		GRun.SavedAftermathHold = Settings()->AftermathHoldSeconds;
+		GRun.SavedLead = Settings()->AftermathLightsOutLeadSeconds;
 		GRun.SavedHum = Settings()->Audio.ChamberHum;
 		if (IConsoleVariable* Synthetic = IConsoleManager::Get().FindConsoleVariable(TEXT("Slate.EnableSyntheticCursorMoves")))
 		{
@@ -3554,6 +3685,56 @@ namespace ChamberDebug
 		AddAftermath(S, TEXT("open"), TEXT("Open"));
 		AddChooseAndBack(S, TEXT("open"), TEXT("Open"));
 
+		// --- Brief 53: Open again with AftermathLightsOutLeadSeconds 1.0 set for the session and a Stop in the aftermath (the
+		// fall's clock held), chosen through the terminal; shots at the choice and with the lights out ---
+		AddToChamber(S, TEXT("open, lead 1.0"));
+		S.Add(Do(TEXT("open, lead 1.0: the hall at the choice"), []()
+		{
+			GetMutableDefault<UTheLastShiftSettings>()->AftermathLightsOutLeadSeconds = 1.f;
+			StandOn(FVector(0.f, 1100.f, 0.f), 300.f);
+			LookAt(FVector(0.f, 0.f, 700.f));
+			return 0.4f;
+		}));
+		AddShotWait(S, TEXT("17_Open_At_Choice"));
+		S.Add(Do(TEXT("open, lead 1.0: chosen"), []()
+		{
+			Check(Term() && Term()->Choose(TEXT("Open")), TEXT("open, lead 1.0: Open chosen at the terminal"));
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("open, lead 1.0: 0.8 s into the aftermath"), []()
+		{
+			return Chamber()->GetAftermathAlpha() * Settings()->GetChoiceAftermathSeconds() >= 0.8f;
+		}, 10.f, []()
+		{
+			Time()->Toggle();
+			GRun.StopShareA = Chamber()->GetLightShare();
+			return 1.0f;
+		}));
+		S.Add(Do(TEXT("open, lead 1.0: over the Stop"), []()
+		{
+			const AEpilogueChamber* C = Chamber();
+			GRun.StopShareB = C->GetLightShare();
+			Check(Time()->IsStopped() && C->GetChamberState() == EEpilogueChamberState::Aftermath && GRun.StopShareA > 0.f && GRun.StopShareA < 1.f
+				&& FMath::IsNearlyEqual(GRun.StopShareA, GRun.StopShareB, 1.e-4f),
+				FString::Printf(TEXT("open, lead 1.0: over a Stop of 1 s the fall stands still (the lights' share %.4f at the Stop, %.4f 1 s later)"), GRun.StopShareA, GRun.StopShareB));
+			Time()->Toggle();
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("open, lead 1.0: the lights out"), []() { return GRun.LightsOutRun >= 0.0 || (Chamber() && Chamber()->GetEndingRunSeconds() >= 0.f); }, 20.f, []()
+		{
+			RequestShot(TEXT("18_Open_Lights_Out"));
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("open, lead 1.0: the ending's travel"), []() { return Chamber() && Chamber()->GetEndingRunSeconds() >= 0.f; }, 20.f, []()
+		{
+			CheckOpenLights(TEXT("open, lead 1.0"));
+			GRun.AftermathLongestFrame = 0.f;
+			GRun.AftermathLastRun = -1.0;
+			GetMutableDefault<UTheLastShiftSettings>()->AftermathLightsOutLeadSeconds = GRun.SavedLead;
+			return 0.f;
+		}));
+		AddChooseAndBack(S, TEXT("open, lead 1.0"), TEXT("Open"));
+
 		// --- Criterion 3: with one part less, one button ---
 		AddToChamber(S, TEXT("one part less"), []()
 		{
@@ -3813,6 +3994,7 @@ namespace ChamberDebug
 		GRun.SavedReach = Settings()->ChoiceTerminalReachCm;
 		GRun.SavedAftermath = Settings()->ChoiceAftermathSeconds;
 		GRun.SavedAftermathHold = Settings()->AftermathHoldSeconds;
+		GRun.SavedLead = Settings()->AftermathLightsOutLeadSeconds;
 		GRun.SavedHum = Settings()->Audio.ChamberHum;
 		GetMutableDefault<UTheLastShiftSettings>()->bReturnHome = true;
 		GetMutableDefault<UTheLastShiftSettings>()->bPrologueMaps = true;

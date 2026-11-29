@@ -203,6 +203,23 @@ float AEpilogueChamber::GetAftermathAlpha() const
 	return Seconds <= 0.f ? 1.f : FMath::Clamp(static_cast<float>(AftermathElapsed) / Seconds, 0.f, 1.f);
 }
 
+float AEpilogueChamber::GetLightsOutSeconds()
+{
+	const UTheLastShiftSettings* Settings = UTheLastShiftSettings::Get();
+	return FMath::Max(0.f, Settings->GetChoiceAftermathSeconds() + Settings->GetAftermathHoldSeconds() - Settings->GetAftermathLightsOutLeadSeconds());
+}
+
+float AEpilogueChamber::GetLightsFallShare() const
+{
+	if (Chosen != TEXT("Open") || ChosenRun < 0.0)
+	{
+		return 1.f;
+	}
+	// One fall, linear on the aftermath's clock (a Stop holds it), never rising.
+	const float Out = GetLightsOutSeconds();
+	return Out <= 0.f ? 0.f : FMath::Clamp(1.f - static_cast<float>(AftermathElapsed) / Out, 0.f, 1.f);
+}
+
 void AEpilogueChamber::ApplyLightShare(float Share)
 {
 	LightShare = Share;
@@ -257,21 +274,19 @@ void AEpilogueChamber::TickAftermath(double Now, double Delta, bool bStill)
 	}
 	AftermathElapsed = FMath::Max(0.0, Now - ChosenRun - AftermathStill);
 	const float Aftermath = Settings->GetChoiceAftermathSeconds();
+	if (Chosen == TEXT("Open"))
+	{
+		// Brief 53: the hall's lights fall steadily from their level to nothing, across the aftermath and into the hold, and are
+		// out AftermathLightsOutLeadSeconds before the ending opens (the lights alone: the rest of the hall holds still).
+		ApplyLightShare(GetLightsFallShare());
+	}
 	if (State == EEpilogueChamberState::Aftermath)
 	{
-		if (Chosen == TEXT("Open"))
-		{
-			ApplyLightShare(FMath::Lerp(1.f, Settings->GetAftermathLightShare(), EpilogueChamberImpl::Ease(GetAftermathAlpha())));
-		}
 		if (AftermathElapsed < Aftermath)
 		{
 			return;
 		}
-		// Every part of the answer at its end state: the hall holds still as it is now.
-		if (Chosen == TEXT("Open"))
-		{
-			ApplyLightShare(Settings->GetAftermathLightShare());
-		}
+		// Every part of the answer at its end state: the hall holds still as it is now (but for the lights' fall).
 		HoldStartRun = Now;
 		UE_LOG(LogTheLastShift, Log, TEXT("%s: the aftermath of %s is over (%.2f s of the run's clock after the choice): the hall holds still for %.2f s."), *GetName(),
 			*Chosen.ToString(), Now - ChosenRun, Settings->GetAftermathHoldSeconds());

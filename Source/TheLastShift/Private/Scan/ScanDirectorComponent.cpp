@@ -464,6 +464,19 @@ void UScanDirectorComponent::ApplyScanColor()
 	ApplyScanReveal();
 }
 
+float UScanDirectorComponent::GetRevealRange() const
+{
+	// The scanner's limit: the farthest a scan's sample is kept, the lidar's own MaxRange (its one owner, on the pawn).
+	const ULidarScanComponent* Lidar = LidarScan;
+	return Lidar ? FMath::Max(Lidar->MaxRange, 1.f) : 0.f;
+}
+
+float UScanDirectorComponent::GetRevealSpeed() const
+{
+	const float Seconds = UTheLastShiftSettings::GetScanReveal().Seconds;
+	return Seconds > 0.f ? GetRevealRange() / Seconds : 0.f;
+}
+
 void UScanDirectorComponent::ApplyScanReveal()
 {
 	if (ULidarScanComponent* Lidar = ResolveLidarScan())
@@ -473,8 +486,10 @@ void UScanDirectorComponent::ApplyScanReveal()
 #if !UE_BUILD_SHIPPING
 		bOn &= !IsRevealOffForTests(GetWorld());
 #endif
-		// The lidar's speed is in cm a second.
-		Lidar->SetReveal(bOn ? Reveal.SpeedMetresPerSecond * 100.f : 0.f, bOn ? Reveal.MaxSeconds : 0.f);
+		// One front from the scan's origin to the scanner's limit: a point at distance d is drawn d / Range x Seconds after its
+		// scan. The lidar's rule is min(d / RevealSpeed, RevealMaxSeconds): at RevealSpeed = Range / Seconds (cm a second) the
+		// min never bites inside the range.
+		Lidar->SetReveal(bOn ? GetRevealSpeed() : 0.f, bOn ? Reveal.Seconds : 0.f);
 	}
 }
 

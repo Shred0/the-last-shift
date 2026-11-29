@@ -184,11 +184,20 @@ public:
 	void ApplyScanMemory();
 
 	/**
-	 * Pushes ScanReveal of the project settings (its one owner: the wave's speed and its latest time) to the lidar, from the
-	 * next scan. Also done at BeginPlay and before every scan.
+	 * Pushes the scan's wave to the lidar, from the next scan: one front from the scan's origin to the scanner's limit
+	 * (GetRevealRange) in ScanReveal.Seconds of the project settings (its one owner), as RevealSpeed = Range / Seconds and
+	 * RevealMaxSeconds = Seconds. Also done at BeginPlay and before every scan.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Scan")
 	void ApplyScanReveal();
+
+	/** The scanner's limit the wave runs to, cm: the lidar's MaxRange (its one owner); 0 without a lidar. */
+	UFUNCTION(BlueprintPure, Category = "Scan", meta = (Units = "cm"))
+	float GetRevealRange() const;
+
+	/** The wave's speed pushed when it is on, cm a second: GetRevealRange() / ScanReveal.Seconds (0 when Seconds is 0). */
+	UFUNCTION(BlueprintPure, Category = "Scan")
+	float GetRevealSpeed() const;
 
 	/** Owner transform recorded at the last Stop (identity before the first Stop). */
 	UFUNCTION(BlueprintPure, Category = "Scan|State")

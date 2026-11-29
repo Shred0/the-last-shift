@@ -306,27 +306,24 @@ struct THELASTSHIFT_API FScanMemory
 };
 
 /**
- * The scan's wave, in one place: a scan's points appear in a front that spreads from the player at SpeedMetresPerSecond,
- * and every point is drawn by MaxSeconds after the scan at the latest (the lidar's reveal by distance). Display only: what
- * the game decides at a scan (the entity's sighting, the residues, the sound, the cooldown, the beat) is decided at its
- * instant. The scan director pushes these values to the lidar before every scan; nothing copies them. Either at 0 switches
- * the wave off. The values live in Config/DefaultGame.ini; the C++ defaults are only a fallback for a missing ini entry
- * (the wave off).
+ * The scan's wave, in one place (Brief 53): a scan's points appear in one front that leaves the scan's origin and runs to
+ * the scanner's limit (the lidar's MaxRange, its own value on the pawn) in Seconds: a point at distance d is drawn
+ * d / Range x Seconds after its scan, whatever its distance (the lidar's reveal by distance, pushed by the scan director
+ * as RevealSpeed = Range / Seconds and RevealMaxSeconds = Seconds, so the min of its rule never bites inside the range).
+ * Display only: what the game decides at a scan (the entity's sighting, the residues, the sound, the cooldown, the beat) is
+ * decided at its instant. The scan director pushes it before every scan; nothing copies it. 0 switches the wave off. The
+ * value lives in Config/DefaultGame.ini; the C++ default is only a fallback for a missing ini entry (the wave off).
  */
 USTRUCT(BlueprintType)
 struct THELASTSHIFT_API FScanReveal
 {
 	GENERATED_BODY()
 
-	/** Speed of the front, in metres a second; 0 = the wave off. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Reveal", meta = (ClampMin = "0.0", ClampMax = "10000.0", Units = "MetersPerSecond"))
-	float SpeedMetresPerSecond = 0.f;
-
-	/** The latest a point of a scan appears, whatever its distance; 0 = the wave off. */
+	/** The time in which the front reaches the scanner's limit (it sets the front's speed); 0 = the wave off. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Reveal", meta = (ClampMin = "0.0", ClampMax = "10.0", Units = "s"))
-	float MaxSeconds = 0.f;
+	float Seconds = 0.f;
 
-	bool IsOn() const { return SpeedMetresPerSecond > 0.f && MaxSeconds > 0.f; }
+	bool IsOn() const { return Seconds > 0.f; }
 };
 
 /**
@@ -1394,9 +1391,20 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "4.0"))
 	float AftermathSurge = 0.5f;
 
-	/** Brief 36B: Open brings the hall's lights down to this share of their level by the aftermath's end. */
-	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float AftermathLightShare = 0.15f;
+	/**
+	 * Brief 53: after Open the hall's lights fall steadily from their level to nothing, across the aftermath and into the
+	 * hold, and are out this long before the ending's text opens (ChoiceAftermathSeconds + AftermathHoldSeconds minus this
+	 * after the choice; a Stop holds the fall's clock).
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "30.0", Units = "s"))
+	float AftermathLightsOutLeadSeconds = 0.5f;
+
+	/**
+	 * Brief 53: after Open the racks' small lights go out one after another over this last stretch of the monitors' going
+	 * black, the last of them with the last monitor; then none is shown until the ending.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "30.0", Units = "s"))
+	float AftermathRackLightsOutSeconds = 1.f;
 
 	/** Brief 36B: the battery's look in its hall; the one owner of its values. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue")
@@ -1418,7 +1426,8 @@ public:
 	float GetChoiceAftermathSeconds() const { return FMath::Clamp(ChoiceAftermathSeconds, 0.f, 30.f); }
 	float GetAftermathHoldSeconds() const { return FMath::Clamp(AftermathHoldSeconds, 0.f, 30.f); }
 	float GetAftermathSurge() const { return FMath::Clamp(AftermathSurge, 0.f, 4.f); }
-	float GetAftermathLightShare() const { return FMath::Clamp(AftermathLightShare, 0.f, 1.f); }
+	float GetAftermathLightsOutLeadSeconds() const { return FMath::Clamp(AftermathLightsOutLeadSeconds, 0.f, 30.f); }
+	float GetAftermathRackLightsOutSeconds() const { return FMath::Clamp(AftermathRackLightsOutSeconds, 0.f, 30.f); }
 
 	/** Normal-time seconds the arrival hangar's hatch takes to close once the player has left the ship. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.5", ClampMax = "30.0", Units = "s"))

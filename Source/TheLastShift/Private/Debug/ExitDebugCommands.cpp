@@ -8,6 +8,7 @@
 #include "Area/AreaExit.h"
 #include "Area/AreaGenerator.h"
 #include "Area/AreaInfo.h"
+#include "Audio/GameAudioSubsystem.h"
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -45,6 +46,7 @@
 #include "StaticMeshResources.h"
 #include "TextChannel/TwinWriting.h"
 #include "TheLastShift.h"
+#include "Time/HomeStateSubsystem.h"
 #include "Time/TimeStateSubsystem.h"
 #include "UI/InteractPromptWidget.h"
 #include "UObject/UObjectIterator.h"
@@ -1322,6 +1324,137 @@ namespace ExitDebug
 		}));
 	}
 
+	/** Brief 53: the numbers of one case of an exit entered while Stopped. */
+	struct FStoppedExit
+	{
+		uint64 Frame = 0;
+		FVector Where = FVector::ZeroVector;
+		int32 Requests = 0;
+		int32 Sounds = 0;
+		int32 SoundsFrom = 0;
+		int32 Jumps = 0;
+		int32 Frames = -1;
+	};
+	static FStoppedExit GStopExit;
+
+	static void BeginStoppedExitCase()
+	{
+		AAreaExit* E = Exit();
+		const UGameAudioSubsystem* A = UGameAudioSubsystem::Get(W());
+		const UHomeStateSubsystem* H = UHomeStateSubsystem::Get(W());
+		GStopExit = FStoppedExit();
+		GStopExit.Frame = GFrameCounter;
+		GStopExit.Requests = E ? E->TestTravelRequests : 0;
+		GStopExit.SoundsFrom = A ? A->GetRecordEnd() : 0;
+		GStopExit.Jumps = H ? H->GetJumpCount() : 0;
+		GStopExit.Where = Pawn() ? Pawn()->GetActorLocation() : FVector::ZeroVector;
+	}
+
+	/** The pawn in the trigger, inside its box at its middle. */
+	static void StandInTrigger()
+	{
+		const FCorridor& C = G.Corridor;
+		StandAt(C.Mouth + C.Dir * C.ExitDepth, C.Mouth + C.Dir * (C.Length + 5000.f) + FVector(0, 0, EyeAboveFloor()), C.Mouth.Z);
+	}
+
+	/** Waits for Normal time, then judges the Resume the exit made and the travel it asked after it. */
+	static void AddStoppedExitJudge(TArray<FStep>& S, const FString& L)
+	{
+		S.Add(WaitFor(L + TEXT(": Normal time again"), []()
+		{
+			if (!IsStopped() && GStopExit.Frames < 0)
+			{
+				GStopExit.Frames = static_cast<int32>(GFrameCounter - GStopExit.Frame);
+			}
+			return !IsStopped();
+		}, 1.f, [L]()
+		{
+			const AAreaExit* E = Exit();
+			const UTimeStateSubsystem* T = TS();
+			const UGameAudioSubsystem* A = UGameAudioSubsystem::Get(W());
+			const UHomeStateSubsystem* H = UHomeStateSubsystem::Get(W());
+			const int32 Resumes = A ? A->CountRequests(EGameSound::TimeResume, GStopExit.SoundsFrom) : -1;
+			const int32 Slips = A ? A->CountRequests(EGameSound::Slip, GStopExit.SoundsFrom) : -1;
+			const float Moved = Pawn() ? static_cast<float>(FVector::Dist(Pawn()->GetActorLocation(), GStopExit.Where)) : -1.f;
+			const int32 Jumps = H ? H->GetJumpCount() - GStopExit.Jumps : -1;
+			const int32 Asked = E ? E->TestTravelRequests - GStopExit.Requests : -1;
+			Check(GStopExit.Frames >= 0 && GStopExit.Frames <= 2 && T && T->GetLastExitReason() == EStopExitReason::Resumed,
+				FString::Printf(TEXT("%s: Normal time again %d frames after (at most 2), with the reason of a Resume (%s)"), *L, GStopExit.Frames, T ? LexToString(T->GetLastExitReason()) : TEXT("-")));
+			Check(Moved >= 0.f && Moved <= 1.f && Resumes == 1 && Slips == 0 && Jumps == 0,
+				FString::Printf(TEXT("%s: the pawn where it stood (moved %.2f cm), one resume sound asked for (%d; slip %d), no jump recorded (%d)"), *L, Moved, Resumes, Slips, Jumps));
+			Check(E && Asked == 1 && !E->bTestLastRequestStopped,
+				FString::Printf(TEXT("%s: the exit asked its travel once (%d), after the Resume and not before (time Stopped at the request: %s)"), *L, Asked, E && E->bTestLastRequestStopped ? TEXT("yes") : TEXT("no")));
+			return 0.3f;
+		}));
+	}
+
+	/**
+	 * Brief 53: an exit entered while Stopped ends the Stop as the player's Resume would, then starts its travel (held by the
+	 * test: counted); the same with the Stop begun in the trigger; switched off, the Stop goes on and nothing travels.
+	 */
+	static void AddStoppedExitSteps(TArray<FStep>& S)
+	{
+		S.Add(Do(TEXT("stopped exit: Stop at the mouth"), []()
+		{
+			if (IsStopped()) { TS()->Toggle(); }
+			StandAtMouth();
+			if (AAreaExit* E = Exit()) { E->bTestHoldTravel = true; E->TestTravelRequests = 0; }
+			TS()->Toggle();
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("stopped exit: into the trigger while Stopped"), []()
+		{
+			Check(IsStopped(), TEXT("stopped exit: Stopped at the mouth"));
+			StandInTrigger();
+			BeginStoppedExitCase();
+			Check(Exit() && Exit()->GetVolume()->IsOverlappingActor(Pawn()), TEXT("stopped exit: the pawn inside the exit's box"));
+			return 0.f;
+		}));
+		AddStoppedExitJudge(S, TEXT("stopped exit, walked in"));
+
+		S.Add(Do(TEXT("stopped exit: in the trigger in Normal time, then a Stop"), []()
+		{
+			if (IsStopped()) { TS()->Toggle(); }
+			StandInTrigger();
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("stopped exit: the Stop begun in the trigger"), []()
+		{
+			Check(!IsStopped() && Exit() && Exit()->GetVolume()->IsOverlappingActor(Pawn()), TEXT("stopped exit: Normal time, the pawn in the trigger before the Stop"));
+			BeginStoppedExitCase();
+			TS()->Toggle();
+			return 0.f;
+		}));
+		AddStoppedExitJudge(S, TEXT("stopped exit, Stop begun in it"));
+
+		S.Add(Do(TEXT("stopped exit: switched off, Stop at the mouth"), []()
+		{
+			if (IsStopped()) { TS()->Toggle(); }
+			StandAtMouth();
+			if (AAreaExit* E = Exit()) { E->SetExitEnabled(false); }
+			TS()->Toggle();
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("stopped exit: switched off, into the trigger"), []()
+		{
+			StandInTrigger();
+			BeginStoppedExitCase();
+			return 0.6f;
+		}));
+		S.Add(Do(TEXT("stopped exit: switched off, judged"), []()
+		{
+			AAreaExit* E = Exit();
+			const int32 Asked = E ? E->TestTravelRequests - GStopExit.Requests : -1;
+			Check(IsStopped() && Asked == 0 && E && !E->HasTriggered(),
+				FString::Printf(TEXT("stopped exit, switched off: 0.6 s in its trigger the Stop goes on (%s) and nothing travels (%d asked)"), IsStopped() ? TEXT("Stopped") : TEXT("Normal"), Asked));
+			if (E) { E->SetExitEnabled(true); }
+			StandAtMouth();
+			if (IsStopped()) { TS()->Toggle(); }
+			if (E) { E->bTestHoldTravel = false; E->TestTravelRequests = 0; }
+			return 0.3f;
+		}));
+	}
+
 	static void AddWalkSteps(TArray<FStep>& S)
 	{
 		S.Add(Do(TEXT("walk: 3 m before the exit, walking in"), []()
@@ -1441,6 +1574,7 @@ namespace ExitDebug
 			AddTwinRoomSteps(S);
 		}
 		AddPastExitSteps(S);
+		AddStoppedExitSteps(S);
 		AddWalkSteps(S);
 		GRun.bRunning = true;
 		GRun.Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&TickRun));

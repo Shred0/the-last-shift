@@ -484,11 +484,44 @@ void APrologueMonitorRoom::UpdateBlink(bool bForce)
 {
 	// The run's clock: it stands still behind the pause menu, and so do the lights.
 	const double Now = TimeState ? TimeState->GetRunSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+	// Brief 53: in the battery's hall after Open the racks' lights go out one after another over the last
+	// AftermathRackLightsOutSeconds of the monitors' going black, the last of them with the last monitor; then none is shown.
+	float Out = 0.f;
+	float LastOut = 1.f;
+	float Window = 0.f;
+	if (bBatteryScreens)
+	{
+		if (!Battery.IsValid())
+		{
+			Battery = AChamberBattery::Find(GetWorld());
+		}
+		Out = Battery.IsValid() ? Battery->GetScreenOutShare() : 0.f;
+		if (Out > 0.f)
+		{
+			LastOut = 0.f;
+			for (const float Order : LitOrder)
+			{
+				LastOut = FMath::Max(LastOut, Order);
+			}
+			LastOut = LitOrder.Num() > 0 ? LastOut : 1.f;
+			const UTheLastShiftSettings* Settings = UTheLastShiftSettings::Get();
+			const float Aftermath = Settings->GetChoiceAftermathSeconds();
+			Window = Aftermath > 0.f ? FMath::Clamp(Settings->GetAftermathRackLightsOutSeconds() / Aftermath, 0.f, 1.f) : 0.f;
+		}
+	}
 	bool bHomeDirty = false;
 	bool bSecondDirty = false;
-	for (FLight& Light : Lights)
+	for (int32 Index = 0; Index < Lights.Num(); ++Index)
 	{
-		const bool bOn = IsLightOn(Light, Now);
+		FLight& Light = Lights[Index];
+		bool bOn = IsLightOn(Light, Now);
+		if (Out > 0.f)
+		{
+			// Each light's turn in [0, 1), the same every run; at Out past the last monitor's place every light is out.
+			const float Turn = MonitorRoomLayout::Hash01(static_cast<uint32>(Index) * 2654435761u + 977u);
+			const bool bGone = Out >= 1.f || Out > LastOut - Window * (1.f - Turn);
+			bOn &= !bGone;
+		}
 		if (bOn == Light.bOn && !bForce)
 		{
 			continue;

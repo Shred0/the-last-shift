@@ -15,8 +15,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAreaExitEntered, APawn*, Pawn);
 
 /**
  * The end of an area's route. When a player-controlled pawn is inside it in Normal time, once the area is ready, it
- * fires OnPlayerEntered and calls URunSubsystem::TravelToNextArea, once. While time is Stopped it does nothing;
- * resuming inside it travels, and so does resuming past it (Brief 26): a player who walked past it while Stopped,
+ * fires OnPlayerEntered and calls URunSubsystem::TravelToNextArea, once. Brief 53: a pawn in its box while time is Stopped
+ * (walked in, or there when the Stop begins) ends the Stop at the next tick exactly as the player's own Resume would
+ * (UTimeStateSubsystem::Resume(Resumed): its graze, jump, loss and sound as on any Resume), then the travel starts, unless
+ * that Resume lost the run; switched off, it does nothing. Resuming past it travels too (Brief 26): a player past it,
  * inside its section and within RunPastExit of its far face, travels at once on the return to Normal time, as if they
  * had walked into it, so no player stands past it in Normal time. It blocks nothing, is invisible and never affects
  * navigation; Volume's box extent is its size (set by the area generator).
@@ -69,6 +71,9 @@ public:
 	/** Tests only: while set, a travel the exit would start is counted in TestTravelRequests instead of started. */
 	bool bTestHoldTravel = false;
 	int32 TestTravelRequests = 0;
+	/** Tests only: whether time was Stopped when the last held travel was asked, and that frame. */
+	bool bTestLastRequestStopped = false;
+	uint64 TestLastRequestFrame = 0;
 #endif
 
 protected:
@@ -82,8 +87,13 @@ private:
 	UFUNCTION()
 	void HandleTimeStateChanged(ETimeState NewState, ETimeState OldState, EStopExitReason Reason);
 
+	/** Brief 53: ends the Stop as the player's Resume, the pawn in the box, then asks the travel. */
+	void ResumeForTravel();
+
 	bool bTriggered = false;
 	bool bExitEnabled = true;
+	bool bResumePending = false;
+	bool bResumingForTravel = false;
 
 	UFUNCTION()
 	void HandleBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex,
