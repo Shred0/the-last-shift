@@ -1,4 +1,23 @@
 ---,Before,Order,Text
-E_A1_AreaStart_1_1,A1_AreaStart_1,1,"[PLACEHOLDER] Engineer line before A1_AreaStart_1, at the start of area 1."
-E_A1_EntityContact_1_1,A1_EntityContact_1,1,"[PLACEHOLDER] Engineer line before A1_EntityContact_1, at the first contact in area 1."
-E_Light_1_1,Light_1,1,"[PLACEHOLDER] Engineer line before Light_1, when the player steps out of the ship."
+E_Hologram_1_1,Hologram_1,1,I am in the monitor room. That hologram... is it another structure like ours?
+E_Hologram_2_1,Hologram_2,1,How will I find my way in there?
+E_Hangar_1_1,Hangar_1,1,I am in the hangar. I see the ship.
+E_Light_1_1,Light_1,1,"I am in the hangar, it is completely dark in here."
+E_Hatch_1_1,Hatch_1,1,The hangar hatch has closed.
+E_Door_1_1,Door_1,1,Can you open the inner door to the structure?
+E_A1_AreaStart_1_1,A1_AreaStart_1,1,I am inside. This structure is identical to ours.
+E_A1_AreaStart_2_1,A1_AreaStart_2,1,How do I collect them?
+E_A1_AreaStart_3_1,A1_AreaStart_3,1,"And once in the scan, how do I extract them?"
+E_A1_FirstEnergy_1_1,A1_FirstEnergy_1,1,"I collected the first residue, what do I do with it now?"
+E_A1_SpendDoor_1_1,A1_SpendDoor_1,1,I am powering this terminal to move deeper into the structure.
+E_A1_EntityContact_1_1,A1_EntityContact_1,1,There was something in the scan that pushed me back!
+E_A1_JumpReturn_2_1,A1_JumpReturn_2,1,It happened again... There really is something in there.
+E_A2_SpendLog_1_1,A2_SpendLog_1,1,"There is a terminal here among the servers, I am using one unit to read their logs."
+E_A2_EntityContact_1_1,A2_EntityContact_1,1,That mass managed to touch me! It is what made me jump forward!
+E_A2_JumpReturn_2_1,A2_JumpReturn_2,1,It caught me again... How much time did we lose?
+E_A3_SpendTwin_1_1,A3_SpendTwin_1,1,All right. Their AI is still functional. I am using two units of energy to understand what happened here.
+E_A3_EntityContact_1_1,A3_EntityContact_1,1,What?? I was touched by that entity and all these years have passed? What is that thing?
+E_A3_JumpReturn_2_1,A3_JumpReturn_2,1,Another jump... How many years have we lost? What is still active at home?
+E_A4_Spend_1_1,A4_Spend_1,1,I am spending energy at this terminal to reach the ship.
+E_A4_EntityContact_1_1,A4_EntityContact_1,1,What!? Centuries have passed??? How is that possible? Was it that presence?
+E_A4_JumpReturn_2_1,A4_JumpReturn_2,1,"It caught me again... Please, tell me you are still there..."
