@@ -350,7 +350,7 @@ namespace TimeStateDebug
 
 static FAutoConsoleCommandWithWorldAndArgs GTlsKeyCommand(
 	TEXT("tls.Key"),
-	TEXT("Simulates a press and release of a key on the local player, e.g. 'tls.Key Q'."),
+	TEXT("tls.Key <KeyName>: simulates a press and release of a key on the local player (the key's name as the engine writes it)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* InWorld)
 	{
 		UWorld* World = TimeStateDebug::ResolveGameWorld(InWorld);
