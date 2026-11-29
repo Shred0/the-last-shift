@@ -1062,7 +1062,9 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 {
 #if WITH_EDITOR
 	using namespace NarrativeCsv;
-	// Each case adds one bad row to a copy of the committed file, so it holds whatever the file holds.
+	// Each case adds one bad row to a copy of the committed file, so it holds whatever the file holds. A fixture key is never a key
+	// a real table has or could have: it carries the prefix Fx where the table's name rule allows one (no name rule, or a case
+	// about a bad name, an unknown group or a row that does not exist), else an order from 901 to 999, which no narrative row uses.
 	const FString Base = Load(TEXT("DT_AIMessages.csv"));
 	TestEqual(TEXT("The committed DT_AIMessages.csv has no problem before a bad row is added"), CheckAIMessages(Base).Num(), 0);
 	struct FCase { const TCHAR* What; const TCHAR* Line; const TCHAR* Expected; };
@@ -1083,7 +1085,7 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 	}
 	// The two tables of the other humanity's writing.
 	const FCase WritingCases[] = {
-		{ TEXT("a log row with a bad name"), TEXT("Log_901,901,\"A test line.\""), TEXT("does not follow L_<order>") },
+		{ TEXT("a log row with a bad name"), TEXT("Fx_Log_901,901,\"A test line.\""), TEXT("does not follow L_<order>") },
 		{ TEXT("a log row with a token"), TEXT("L_902,902,\"A test line with {still} in it.\""), TEXT("a token") },
 		{ TEXT("a log row with a line break"), TEXT("L_903,903,\"A test line,\nbroken in two.\""), TEXT("line break") },
 	};
@@ -1100,7 +1102,7 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 	const FCase TwinCases[] = {
 		{ TEXT("a twin row whose name does not match its part"), TEXT("T_1_901,2,901,\"A test line.\""), TEXT("does not match its columns") },
 		{ TEXT("a twin row with a token"), TEXT("T_1_902,1,902,\"A test line with {home} in it.\""), TEXT("a token") },
-		{ TEXT("a twin part with a gap before it"), TEXT("T_9_1,9,1,\"A test line.\""), TEXT("has no row") },
+		{ TEXT("a twin part with a gap before it"), TEXT("T_9_901,9,901,\"A test line.\""), TEXT("has no row") },
 	};
 	for (const FCase& Case : TwinCases)
 	{
@@ -1112,7 +1114,7 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 	const FString SceneBase = Load(TEXT("DT_Scenes.csv"));
 	TestEqual(TEXT("The committed DT_Scenes.csv has no problem before a bad row is added"), CheckScenes(SceneBase).Num(), 0);
 	const FCase SceneCases[] = {
-		{ TEXT("a scene row with a bad name"), TEXT("Prologue-901,Prologue,901,HomeAI,,\"A test line.\""), TEXT("does not follow <Scene>_<order>") },
+		{ TEXT("a scene row with a bad name"), TEXT("Fx_Prologue-901,Prologue,901,HomeAI,,\"A test line.\""), TEXT("does not follow <Scene>_<order>") },
 		{ TEXT("a scene row whose name does not match its order"), TEXT("Prologue_902,Prologue,903,HomeAI,,\"A test line.\""), TEXT("does not match its columns") },
 		{ TEXT("a scene row with an unknown voice"), TEXT("Prologue_904,Prologue,904,Narrator,,\"A test line.\""), TEXT("is not Paradise, HomeAI, Engineer or EngineerParadise") },
 		{ TEXT("a scene row with a line break"), TEXT("Prologue_905,Prologue,905,HomeAI,,\"A test line,\nbroken in two.\""), TEXT("line break") },
@@ -1124,7 +1126,7 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("%s fails with a clear message (\"%s\" in: %s)"), Case.What, Case.Expected, *All), All.Contains(Case.Expected, ESearchCase::CaseSensitive));
 	}
 
-	const FString NoLoss = Load(TEXT("DT_Endings.csv")).Replace(TEXT("\nLoss,"), TEXT("\nLost,"));
+	const FString NoLoss = Load(TEXT("DT_Endings.csv")).Replace(TEXT("\nLoss,"), TEXT("\nFx_Lost,"));
 	TestTrue(TEXT("DT_Endings.csv without the Loss row fails"),
 		FString::Join(CheckEndings(NoLoss, TEXT("DT_Endings.csv (copy)")), TEXT(" | ")).Contains(TEXT("no row Loss")));
 
@@ -1133,12 +1135,12 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 		FString WithKinds = Base;
 		for (const TCHAR* Kind : { TEXT("SpendDoor"), TEXT("SpendLights"), TEXT("SpendBeacon"), TEXT("SpendLog"), TEXT("SpendTwin") })
 		{
-			WithKinds = WithLine(WithKinds, FString::Printf(TEXT("A2_%s_1,%s,2,1,\"A test spending line of its kind, battery {battery}.\",,,"), Kind, Kind));
+			WithKinds = WithLine(WithKinds, FString::Printf(TEXT("A2_%s_901,%s,2,901,\"A test spending line of its kind, battery {battery}.\",,,"), Kind, Kind));
 		}
 		const TArray<FString> Problems = CheckAIMessages(WithKinds, TEXT("DT_AIMessages.csv (copy with the five spending kinds)"));
 		AddInfo(FString::Printf(TEXT("the five spending triggers by kind: %d problems (%s)"), Problems.Num(), *FString::Join(Problems, TEXT(" | "))));
-		TestEqual(TEXT("A2_SpendDoor_1, A2_SpendLights_1, A2_SpendBeacon_1, A2_SpendLog_1 and A2_SpendTwin_1 are accepted"), Problems.Num(), 0);
-		const FString BadKind = WithLine(Base, TEXT("A2_SpendLog_9,SpendDoor,2,9,\"A test line whose name is not its trigger.\",,,"));
+		TestEqual(TEXT("A2_SpendDoor_901, A2_SpendLights_901, A2_SpendBeacon_901, A2_SpendLog_901 and A2_SpendTwin_901 are accepted"), Problems.Num(), 0);
+		const FString BadKind = WithLine(Base, TEXT("A2_SpendLog_909,SpendDoor,2,909,\"A test line whose name is not its trigger.\",,,"));
 		TestTrue(TEXT("a SpendDoor row named SpendLog fails"), FString::Join(CheckAIMessages(BadKind, TEXT("DT_AIMessages.csv (copy)")), TEXT(" | ")).Contains(TEXT("does not match its columns")));
 	}
 
@@ -1150,19 +1152,19 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The committed DT_EngineerLines.csv has no problem before a bad row is added"), CheckEngineerLines(EngineerBase, MessageBase, PrologueBase, EpilogueBase).Num(), 0);
 	// Brief 31A: the epilogue's file with one bad row.
 	{
-		const FString BadGroup = WithLine(EpilogueBase, TEXT("Arrival_9,Arrival,9,\"A test line.\""));
+		const FString BadGroup = WithLine(EpilogueBase, TEXT("FxArrival_909,FxArrival,909,\"A test line.\""));
 		const FString All = FString::Join(CheckEpilogue(BadGroup, TEXT("DT_Epilogue.csv (copy)")), TEXT(" | "));
 		AddInfo(FString::Printf(TEXT("an epilogue row of an unknown group: %s"), *All));
 		TestTrue(TEXT("an epilogue row of an unknown group fails"), All.Contains(TEXT("is not Return, Landing, Passage or Chamber")));
 	}
 	const FCase EngineerCases[] = {
-		{ TEXT("an engineer line before a row that does not exist"), TEXT("E_A1_AreaStart_99_1,A1_AreaStart_99,1,\"A test line.\""), TEXT("names no row of DT_AIMessages, DT_Prologue or DT_Epilogue") },
-		{ TEXT("an engineer line before the area entry label"), TEXT("E_A1_AreaEntry_1_1,A1_AreaEntry_1,1,\"A test line.\""), TEXT("names a row shown as a label") },
-		{ TEXT("an engineer line before the Flight label"), TEXT("E_Flight_1_1,Flight_1,1,\"A test line.\""), TEXT("names a row shown as a label") },
-		{ TEXT("an engineer line before the Return label (Brief 31A)"), TEXT("E_Return_1_1,Return_1,1,\"A test line.\""), TEXT("never typed on the channel (a Return row)") },
-		{ TEXT("an engineer line before the Passage label (Brief 31A)"), TEXT("E_Passage_1_1,Passage_1,1,\"A test line.\""), TEXT("never typed on the channel (a Passage row)") },
-		{ TEXT("an engineer line whose name is not its columns"), TEXT("E_A1_AreaStart_1_7,A1_AreaStart_1,8,\"A test line.\""), TEXT("does not match its columns") },
-		{ TEXT("an engineer line with {jump} before a row that is no return"), TEXT("E_A1_AreaStart_1_9,A1_AreaStart_1,9,\"A test line with {jump} in it.\""), TEXT("{jump} before a row") },
+		{ TEXT("an engineer line before a row that does not exist"), TEXT("E_Fx_A1_AreaStart_99_901,Fx_A1_AreaStart_99,901,\"A test line.\""), TEXT("names no row of DT_AIMessages, DT_Prologue or DT_Epilogue") },
+		{ TEXT("an engineer line before the area entry label"), TEXT("E_A1_AreaEntry_1_901,A1_AreaEntry_1,901,\"A test line.\""), TEXT("names a row shown as a label") },
+		{ TEXT("an engineer line before the Flight label"), TEXT("E_Flight_1_901,Flight_1,901,\"A test line.\""), TEXT("names a row shown as a label") },
+		{ TEXT("an engineer line before the Return label (Brief 31A)"), TEXT("E_Return_1_901,Return_1,901,\"A test line.\""), TEXT("never typed on the channel (a Return row)") },
+		{ TEXT("an engineer line before the Passage label (Brief 31A)"), TEXT("E_Passage_1_901,Passage_1,901,\"A test line.\""), TEXT("never typed on the channel (a Passage row)") },
+		{ TEXT("an engineer line whose name is not its columns"), TEXT("E_A1_AreaStart_1_907,A1_AreaStart_1,908,\"A test line.\""), TEXT("does not match its columns") },
+		{ TEXT("an engineer line with {jump} before a row that is no return"), TEXT("E_A1_AreaStart_1_909,A1_AreaStart_1,909,\"A test line with {jump} in it.\""), TEXT("{jump} before a row") },
 	};
 	for (const FCase& Case : EngineerCases)
 	{
@@ -1174,9 +1176,9 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 	{
 		// Good lines before a row in the middle of a sequence, two before the same row, before a prologue line and a return.
 		FString Good = EngineerBase;
-		for (const TCHAR* Line : { TEXT("E_A1_AreaStart_2_1,A1_AreaStart_2,1,\"A test line.\""), TEXT("E_A1_AreaStart_2_2,A1_AreaStart_2,2,\"A second test line.\""),
-			TEXT("E_Door_1_1,Door_1,1,\"A test line before a prologue line.\""), TEXT("E_A1_JumpReturn_1_1,A1_JumpReturn_1,1,\"A test line with {jump} before a return.\""),
-			TEXT("E_Landing_1_1,Landing_1,1,\"A test line before a Landing line, battery {battery}.\""), TEXT("E_Chamber_1_1,Chamber_1,1,\"A test line before a Chamber line.\"") })
+		for (const TCHAR* Line : { TEXT("E_A1_AreaStart_2_901,A1_AreaStart_2,901,\"A test line.\""), TEXT("E_A1_AreaStart_2_902,A1_AreaStart_2,902,\"A second test line.\""),
+			TEXT("E_Door_1_901,Door_1,901,\"A test line before a prologue line.\""), TEXT("E_A1_JumpReturn_1_901,A1_JumpReturn_1,901,\"A test line with {jump} before a return.\""),
+			TEXT("E_Landing_1_901,Landing_1,901,\"A test line before a Landing line, battery {battery}.\""), TEXT("E_Chamber_1_901,Chamber_1,901,\"A test line before a Chamber line.\"") })
 		{
 			Good = WithLine(Good, Line);
 		}
