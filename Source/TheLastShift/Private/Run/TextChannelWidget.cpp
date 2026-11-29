@@ -10,14 +10,38 @@
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Overlay.h"
+#include "Components/RichTextBlock.h"
+#include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
+#include "Engine/DataTable.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Styling/CoreStyle.h"
 #include "TextChannel/TextChannelComponent.h"
 #include "UI/StdBarcodeText.h"
 #include "UI/StdUIStyle.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TextChannelWidget)
+
+namespace TextChannelWidgetImpl
+{
+	/** The rich text's style of a legend's entry: "Mark" and the entry's name. */
+	static FName StyleName(FName Entry)
+	{
+		return FName(*(TEXT("Mark") + Entry.ToString()));
+	}
+
+	/** Text for the rich text's markup: its four escapes (the engine's default markup parser reads them back). */
+	static FString Escape(const FString& Text)
+	{
+		FString Out = Text;
+		Out.ReplaceInline(TEXT("&"), TEXT("&amp;"), ESearchCase::CaseSensitive);
+		Out.ReplaceInline(TEXT("\""), TEXT("&quot;"), ESearchCase::CaseSensitive);
+		Out.ReplaceInline(TEXT("<"), TEXT("&lt;"), ESearchCase::CaseSensitive);
+		Out.ReplaceInline(TEXT(">"), TEXT("&gt;"), ESearchCase::CaseSensitive);
+		return Out;
+	}
+}
 
 bool UTextChannelWidget::Initialize()
 {
@@ -50,6 +74,17 @@ bool UTextChannelWidget::Initialize()
 		Text_Message = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Text_Message"));
 		Content->AddChildToOverlay(Text_Message);
 
+		// A message with a marked word: the same text, font and wrap, the marked words in their entries' colours. The rich
+		// text reports a size a pixel off the plain block's; held in a size box capped at the plain block's, the box round
+		// the message is the plain text's to the pixel.
+		USizeBox* RichSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("SizeBox_RichMessage"));
+		Content->AddChildToOverlay(RichSize);
+		Rich_Message = WidgetTree->ConstructWidget<URichTextBlock>(URichTextBlock::StaticClass(), TEXT("Rich_Message"));
+		Rich_Message->SetVisibility(ESlateVisibility::Collapsed);
+		RichSize->SetContent(Rich_Message);
+		MarkStyles = NewObject<UDataTable>(this, TEXT("DT_TextChannelMarkStyles"), RF_Transient);
+		MarkStyles->RowStruct = FRichTextStyleRow::StaticStruct();
+
 		// The twin AI's messages: barcode characters with the translation over them, in cells of the home text's size.
 		Barcode_Message = WidgetTree->ConstructWidget<UStdBarcodeText>(UStdBarcodeText::StaticClass(), TEXT("Barcode_Message"));
 		Barcode_Message->SetSizeToShown(true);
@@ -63,6 +98,11 @@ void UTextChannelWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 	SetVisibility(ESlateVisibility::HitTestInvisible);
+	// A colour changed in the legend shows at once on a marked word that is on screen.
+	if (!ColorsChangedHandle.IsValid())
+	{
+		ColorsChangedHandle = UScanColorChoice::OnChanged().AddUObject(this, &UTextChannelWidget::Refresh);
+	}
 	ApplyStyle();
 	Refresh();
 }
@@ -70,6 +110,11 @@ void UTextChannelWidget::NativeConstruct()
 void UTextChannelWidget::NativeDestruct()
 {
 	Bind(nullptr);
+	if (ColorsChangedHandle.IsValid())
+	{
+		UScanColorChoice::OnChanged().Remove(ColorsChangedHandle);
+		ColorsChangedHandle.Reset();
+	}
 	Super::NativeDestruct();
 }
 
@@ -84,6 +129,14 @@ void UTextChannelWidget::ApplyStyle()
 		Text_Message->SetAutoWrapText(false);
 		Text_Message->SetWrapTextAt(Width);
 		Text_Message->SetJustification(ETextJustify::Left);
+	}
+	if (Rich_Message)
+	{
+		Rich_Message->SetAutoWrapText(false);
+		Rich_Message->SetWrapTextAt(Width);
+		Rich_Message->SetJustification(ETextJustify::Left);
+		// The styles are made again from the font now.
+		MarkStyleColors.Reset();
 	}
 	if (Barcode_Message)
 	{
@@ -131,6 +184,7 @@ void UTextChannelWidget::SetChannel(UTextChannelComponent* InChannel)
 		TwinText = bTwin ? Bound->GetCurrentText() : FString();
 		TwinShown = bTwin ? Bound->GetShownCells() : 0;
 		TwinTranslated = bTwin ? Bound->GetTranslatedCells() : 0;
+		Marks = bTwin ? TArray<FTextMarkSpan>() : Bound->GetCurrentMarks();
 	}
 	else
 	{
@@ -140,6 +194,7 @@ void UTextChannelWidget::SetChannel(UTextChannelComponent* InChannel)
 		bEngineer = false;
 		TwinText.Reset();
 		TwinShown = TwinTranslated = 0;
+		Marks.Reset();
 	}
 	Refresh();
 }
@@ -183,6 +238,7 @@ void UTextChannelWidget::HandleMessageStarted(FName RowName, ETextDegradation Le
 	TwinText = bTwin ? Bound->GetCurrentText() : FString();
 	TwinShown = bTwin ? Bound->GetShownCells() : 0;
 	TwinTranslated = bTwin ? Bound->GetTranslatedCells() : 0;
+	Marks = Bound && !bTwin ? Bound->GetCurrentMarks() : TArray<FTextMarkSpan>();
 	Refresh();
 }
 
@@ -203,14 +259,112 @@ bool UTextChannelWidget::IsShowingEngineer() const
 	return bEngineer && IsShown();
 }
 
+bool UTextChannelWidget::IsShowingMarks() const
+{
+	return !bTwin && !Marks.IsEmpty() && IsShown();
+}
+
+FString UTextChannelWidget::BuildMarkup(const FString& Visible, const TArray<FTextMarkSpan>& InMarks)
+{
+	// The typed part of the text, each marked word (or the part of it typed so far) in its entry's style: the marks
+	// themselves were never text, so no brace can show at any moment of the typing.
+	TArray<FTextMarkSpan> Sorted = InMarks;
+	Sorted.Sort([](const FTextMarkSpan& A, const FTextMarkSpan& B) { return A.Start < B.Start; });
+	const int32 N = Visible.Len();
+	FString Out;
+	int32 Pos = 0;
+	for (const FTextMarkSpan& Mark : Sorted)
+	{
+		const int32 Start = FMath::Clamp(Mark.Start, Pos, N);
+		const int32 End = FMath::Clamp(Mark.Start + Mark.Length, Start, N);
+		Out += TextChannelWidgetImpl::Escape(Visible.Mid(Pos, Start - Pos));
+		if (End > Start && UScanColorChoice::IsEntry(Mark.Entry))
+		{
+			Out += FString::Printf(TEXT("<%s>%s</>"), *TextChannelWidgetImpl::StyleName(Mark.Entry).ToString(), *TextChannelWidgetImpl::Escape(Visible.Mid(Start, End - Start)));
+		}
+		else
+		{
+			Out += TextChannelWidgetImpl::Escape(Visible.Mid(Start, End - Start));
+		}
+		Pos = End;
+	}
+	Out += TextChannelWidgetImpl::Escape(Visible.Mid(Pos));
+	return Out;
+}
+
+void UTextChannelWidget::UpdateMarkStyles(const FLinearColor& VoiceColor)
+{
+	if (!Rich_Message || !MarkStyles || !Text_Message)
+	{
+		return;
+	}
+	// The colours are read from their one owner each time the text is drawn; the styles are made again only when one changed.
+	TMap<FName, FLinearColor> Now;
+	Now.Add(NAME_None, VoiceColor);
+	for (const FName& Entry : UScanColorChoice::GetEntries())
+	{
+		Now.Add(Entry, UScanColorChoice::GetColor(Entry));
+	}
+	if (Now.OrderIndependentCompareEqual(MarkStyleColors))
+	{
+		return;
+	}
+	MarkStyleColors = Now;
+	// The plain text block's own look (the style's font, its shadow), so that the two draw the same glyphs at the same places.
+	FTextBlockStyle Base;
+	Base.SetFont(Text_Message->GetFont());
+	Base.SetShadowOffset(Text_Message->GetShadowOffset());
+	Base.SetShadowColorAndOpacity(Text_Message->GetShadowColorAndOpacity());
+	FRichTextStyleRow Default;
+	Default.TextStyle = Base;
+	Default.TextStyle.SetColorAndOpacity(FSlateColor(VoiceColor));
+	MarkStyles->EmptyTable();
+	MarkStyles->AddRow(TEXT("Default"), Default);
+	for (const FName& Entry : UScanColorChoice::GetEntries())
+	{
+		FRichTextStyleRow Row;
+		Row.TextStyle = Base;
+		Row.TextStyle.SetColorAndOpacity(FSlateColor(Now.FindRef(Entry)));
+		MarkStyles->AddRow(TextChannelWidgetImpl::StyleName(Entry), Row);
+	}
+	// The rich text reads its style set when it is given one: given again, it takes the new colours.
+	Rich_Message->SetTextStyleSet(nullptr);
+	Rich_Message->SetTextStyleSet(MarkStyles);
+	Rich_Message->SetDefaultTextStyle(Default.TextStyle);
+}
+
 void UTextChannelWidget::Refresh()
 {
 	const FSuitTextColors& Colors = UTheLastShiftSettings::GetTextColors();
+	const FLinearColor VoiceColor = bEngineer ? Colors.Engineer : Colors.HomeAI;
+	// A message with no marked word is drawn as it always was, by the plain text block.
+	const bool bRich = !bTwin && !Marks.IsEmpty();
 	if (Text_Message)
 	{
+		// With marks the plain block still lays the same characters out, drawn transparent: it sizes the box as before.
 		Text_Message->SetText(FText::FromString(bTwin ? FString() : ShownText));
-		Text_Message->SetColorAndOpacity(FSlateColor(bEngineer ? Colors.Engineer : Colors.HomeAI));
+		Text_Message->SetColorAndOpacity(FSlateColor(bRich ? FLinearColor::Transparent : VoiceColor));
 		Text_Message->SetVisibility(bTwin ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+	if (Rich_Message)
+	{
+		if (bRich)
+		{
+			UpdateMarkStyles(VoiceColor);
+			Rich_Message->SetText(FText::FromString(BuildMarkup(ShownText, Marks)));
+			if (USizeBox* RichSize = Cast<USizeBox>(Rich_Message->GetParent()); RichSize && Text_Message)
+			{
+				Text_Message->ForceLayoutPrepass();
+				const FVector2D Plain = Text_Message->GetDesiredSize();
+				RichSize->SetMaxDesiredWidth(static_cast<float>(Plain.X));
+				RichSize->SetMaxDesiredHeight(static_cast<float>(Plain.Y));
+			}
+		}
+		else if (!Rich_Message->GetText().IsEmpty())
+		{
+			Rich_Message->SetText(FText::GetEmpty());
+		}
+		Rich_Message->SetVisibility(bRich ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (Border_Voice)
 	{

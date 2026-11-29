@@ -10,6 +10,7 @@
 #include "Run/RunTextSceneWidget.h"
 #include "Run/TheLastShiftSettings.h"
 #include "TextChannel/TextChannelComponent.h"
+#include "TextChannel/TextMarks.h"
 #include "Time/HomeStateSubsystem.h"
 #include "UI/StdScreenWidget.h"
 #include "UI/StdTextSceneWidget.h"
@@ -94,12 +95,13 @@ TArray<FRunSceneLine> URunSceneSubsystem::BuildScene(FName Scene, const FTextCha
 			Line.Level = Settings->GetTextLevel(Context.BatteryFraction);
 			FAIMessageRow Message;
 			Message.Text = Row->Text;
-			Line.Text = UTextChannelComponent::ComposeMessage(Message, Line.Level, Context);
+			// StdCore's text scene colours no word: a mark is only stripped, after the shortening that keeps the word whole.
+			Line.Text = UTextMarksLibrary::Strip(UTextChannelComponent::ComposeMessage(Message, Line.Level, Context));
 		}
 		else
 		{
 			Line.Level = ETextDegradation::Full;
-			Line.Text = Row->Text.ToString();
+			Line.Text = UTextMarksLibrary::Strip(Row->Text.ToString());
 		}
 		if (Line.Text.IsEmpty())
 		{

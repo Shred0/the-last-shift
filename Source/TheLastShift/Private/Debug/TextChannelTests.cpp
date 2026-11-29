@@ -17,8 +17,10 @@
 #include "Misc/Paths.h"
 #include "Narrative/NarrativeRows.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "TextChannel/TextChannelComponent.h"
 #include "TextChannel/TextDegradation.h"
+#include "TextChannel/TextMarks.h"
 #include "TextChannel/TextTokens.h"
 #include "TextChannel/TwinWriting.h"
 #include "UObject/Package.h"
@@ -222,6 +224,168 @@ bool FTextChannelVariantsTest::RunTest(const FString& Parameters)
 		TestEqual(FString::Printf(TEXT("%s is the automatic text"), LexToString(Level)), UTextChannelComponent::ComposeMessage(Row, Level, Context), Expected);
 	}
 	TestTrue(TEXT("Silent is empty even with variants"), UTextChannelComponent::ComposeMessage(Row, ETextDegradation::Silent, Context).IsEmpty());
+	return true;
+}
+
+// --- Marks: a colour named in a text, shown in that colour ---
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTextChannelMarksTest, "TheLastShift.TextChannel.Marks", TextChannelTests::Flags)
+
+bool FTextChannelMarksTest::RunTest(const FString& Parameters)
+{
+	using namespace TextChannelTests;
+	// The parse: the text without its marks, and the marked runs in its characters.
+	const FString Marked = TEXT("The panel shows the word {interactable}green{/} and later the word {entity}red{/} at {battery}.");
+	const FString Plain = TEXT("The panel shows the word green and later the word red at {battery}.");
+	FString Got;
+	TArray<FTextMarkSpan> Spans;
+	TestTrue(TEXT("A text with two marks is well formed"), UTextMarksLibrary::Parse(Marked, Got, Spans));
+	TestEqual(TEXT("The parse gives the text without its marks"), Got, Plain);
+	TestTrue(TEXT("Two marked runs: green as Interactable, red as Entity"), Spans.Num() == 2
+		&& Spans[0].Entry == UScanColorChoice::Interactable && Got.Mid(Spans[0].Start, Spans[0].Length) == TEXT("green")
+		&& Spans[1].Entry == UScanColorChoice::Entity && Got.Mid(Spans[1].Start, Spans[1].Length) == TEXT("red"));
+	TestEqual(TEXT("Strip gives the same text"), UTextMarksLibrary::Strip(Marked), Plain);
+	TestEqual(TEXT("A text with no mark is left as it is"), UTextMarksLibrary::Strip(Plain), Plain);
+	TestTrue(TEXT("Validate: no problem"), UTextMarksLibrary::Validate(Marked).IsEmpty());
+	TestEqual(TEXT("The four entries' tokens"), UTextMarksLibrary::DescribeEntries(), FString(TEXT("{scan}, {residue}, {interactable}, {entity}")));
+	{
+		FString OneWord;
+		TArray<FTextMarkSpan> Runs;
+		UTextMarksLibrary::Parse(TEXT("{scan}a{/} {residue}b c{/}"), OneWord, Runs);
+		TestTrue(TEXT("Scan and Residue marks, several words in one mark"), OneWord == TEXT("a b c") && Runs.Num() == 2 && Runs[0].Entry == UScanColorChoice::Scan
+			&& Runs[1].Entry == UScanColorChoice::Residue && OneWord.Mid(Runs[1].Start, Runs[1].Length) == TEXT("b c"));
+	}
+
+	// Malformed marks: a problem named, and no brace of a mark left in the text.
+	struct FBad { const TCHAR* What; const TCHAR* Text; const TCHAR* Expected; };
+	const FBad Bad[] = {
+		{ TEXT("a mark not closed"), TEXT("The word {entity}red stays open."), TEXT("not closed") },
+		{ TEXT("a mark that names no entry"), TEXT("The word {colour}red{/} has no entry."), TEXT("names no entry") },
+		{ TEXT("a mark holding a token"), TEXT("The word {entity}red {still}{/} holds a token."), TEXT("a token inside a mark") },
+		{ TEXT("a mark inside a mark"), TEXT("The words {entity}red {scan}blue{/} nest."), TEXT("a mark inside a mark") },
+		{ TEXT("a closing token alone"), TEXT("The word red{/} closes nothing."), TEXT("closes no mark") },
+		{ TEXT("an empty mark"), TEXT("The word {entity}{/} is empty."), TEXT("an empty mark") },
+	};
+	for (const FBad& Case : Bad)
+	{
+		const FString Problem = UTextMarksLibrary::Validate(Case.Text);
+		FString Stripped;
+		TArray<FTextMarkSpan> Runs;
+		const bool bOk = UTextMarksLibrary::Parse(Case.Text, Stripped, Runs);
+		AddInfo(FString::Printf(TEXT("%s: \"%s\" -> \"%s\" (%s)"), Case.What, Case.Text, *Stripped, *Problem));
+		TestTrue(FString::Printf(TEXT("%s: a problem (\"%s\" in \"%s\") and the parse refuses it"), Case.What, Case.Expected, *Problem), !bOk && Problem.Contains(Case.Expected));
+		TestFalse(FString::Printf(TEXT("%s: no mark's token is left in the text (\"%s\")"), Case.What, *Stripped), UTextMarksLibrary::HasMarks(Stripped));
+	}
+
+	// The shortening keeps a marked word whole at every level at which the row is shown; at Silent the row goes.
+	const FString Capital = TEXT("An apple and the {interactable}Green{/} terminal and the {entity}red{/} figure are the last of the evening {still}.");
+	for (const ETextDegradation Level : { ETextDegradation::Full, ETextDegradation::NoArticles, ETextDegradation::Abbreviated, ETextDegradation::Scattered })
+	{
+		const FString Degraded = UTextDegradationLibrary::Degrade(Capital, Level);
+		AddInfo(FString::Printf(TEXT("%s: \"%s\""), LexToString(Level), *Degraded));
+		TestTrue(FString::Printf(TEXT("%s keeps both marked words whole, with their marks"), LexToString(Level)),
+			Degraded.Contains(TEXT("{interactable}Green{/}"), ESearchCase::CaseSensitive) && Degraded.Contains(TEXT("{entity}red{/}"), ESearchCase::CaseSensitive)
+			&& UTextMarksLibrary::Validate(Degraded).IsEmpty());
+	}
+	TestTrue(TEXT("Silent: nothing"), UTextDegradationLibrary::Degrade(Capital, ETextDegradation::Silent).IsEmpty());
+	{
+		// Unmarked text: shortened exactly as before.
+		const FString NoMark = UTextMarksLibrary::Strip(Capital);
+		for (const ETextDegradation Level : { ETextDegradation::NoArticles, ETextDegradation::Abbreviated })
+		{
+			const FString A = UTextDegradationLibrary::Degrade(NoMark, Level);
+			const FString B = UTextMarksLibrary::Strip(UTextDegradationLibrary::Degrade(Capital, Level));
+			AddInfo(FString::Printf(TEXT("%s without marks \"%s\", with marks then stripped \"%s\""), LexToString(Level), *A, *B));
+			TestTrue(FString::Printf(TEXT("%s: the marked words are the only words left unshortened"), LexToString(Level)),
+				A.Len() <= B.Len() && B.Contains(TEXT("Green"), ESearchCase::CaseSensitive) && B.Contains(TEXT("red"), ESearchCase::CaseSensitive));
+		}
+	}
+
+	// A row's explicit variant carries its marks too.
+	{
+		FAIMessageRow Row = MakeRow(ETextTrigger::EntityFound, 1, 1, TEXT("The full text with {entity}red{/} in it."));
+		Row.TextAbbreviated = FText::FromString(TEXT("explicit {entity}red{/} variant {battery}"));
+		const FString Variant = UTextChannelComponent::ComposeMessage(Row, ETextDegradation::Abbreviated, Context(0.31));
+		TestEqual(TEXT("The variant keeps its mark, tokens replaced"), Variant, FString(TEXT("explicit {entity}red{/} variant 31%")));
+	}
+
+	// The channel: the mark is not typed, counted, held or shown.
+	UTextChannelComponent* Channel = NewChannel();
+	TStrongObjectPtr<UTlsTextTestListener> Listener(NewObject<UTlsTextTestListener>());
+	Listener->Bind(Channel);
+	bool bBrace = false;
+	TestTrue(TEXT("A marked text is queued"), Channel->PushText(Marked, Context(1.0)));
+	const double MarkedTyped = RunUntil(Channel, Listener.Get(), [&]()
+	{
+		bBrace |= Channel->GetVisibleText().Contains(TEXT("{interactable}")) || Channel->GetVisibleText().Contains(TEXT("{entity}"))
+			|| Channel->GetVisibleText().Contains(TEXT("{/}"));
+		return Channel->IsTypedOut();
+	}, 10.0);
+	const FString Typed = Channel->GetCurrentText();
+	const TArray<FTextMarkSpan> Marks = Channel->GetCurrentMarks();
+	TestFalse(TEXT("No mark's token is ever visible while it types"), bBrace);
+	TestTrue(TEXT("The typed text is the text without marks, its {battery} written out"), !Typed.Contains(TEXT("{")) && Typed.StartsWith(TEXT("The panel shows the word green and")));
+	TestTrue(TEXT("The channel gives the two marked runs in the typed text's characters"), Marks.Num() == 2 && Typed.Mid(Marks[0].Start, Marks[0].Length) == TEXT("green")
+		&& Typed.Mid(Marks[1].Start, Marks[1].Length) == TEXT("red") && Marks[0].Entry == UScanColorChoice::Interactable && Marks[1].Entry == UScanColorChoice::Entity);
+	const double MarkedHold = RunUntil(Channel, Listener.Get(), [&]() { return Listener->Finished.Num() > 0; }, 30.0);
+	TestTrue(TEXT("No mark once the message has finished"), Channel->GetCurrentMarks().IsEmpty());
+	RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 10.0);
+	Listener->Reset();
+	TestTrue(TEXT("The same text without marks is queued"), Channel->PushText(Plain, Context(1.0)));
+	RunUntil(Channel, Listener.Get(), [&]() { return Listener->Started.Num() > 0; }, 5.0);
+	const double PlainTyped = RunUntil(Channel, Listener.Get(), [&]() { return Channel->IsTypedOut(); }, 10.0);
+	TestEqual(TEXT("Both typed the same characters"), Channel->GetCurrentText(), Typed);
+	TestTrue(TEXT("Without marks: no marked run"), Channel->GetCurrentMarks().IsEmpty());
+	const double PlainHold = RunUntil(Channel, Listener.Get(), [&]() { return Listener->Finished.Num() > 0; }, 30.0);
+	AddInfo(FString::Printf(TEXT("typed in %.3f s with marks and %.3f s without; held %.3f s and %.3f s (%d characters)"), MarkedTyped, PlainTyped, MarkedHold, PlainHold, Typed.Len()));
+	TestTrue(TEXT("The typing takes the time of the text without marks (one tick)"), FMath::Abs(MarkedTyped - PlainTyped) <= Tick * 1.5);
+	TestTrue(TEXT("The hold is that of the text without marks (one tick)"), FMath::Abs(MarkedHold - PlainHold) <= Tick * 1.5);
+
+	// At every battery level at which it is shown, the marked word is whole and marked; at Silent the row is dropped.
+	for (const double Battery : { 1.0, 0.65, 0.35, 0.05 })
+	{
+		RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 30.0);
+		Listener->Reset();
+		Channel->PushText(Capital, Context(Battery));
+		RunUntil(Channel, Listener.Get(), [&]() { return Channel->IsTypedOut(); }, 30.0);
+		const FString Text = Channel->GetCurrentText();
+		const TArray<FTextMarkSpan> Runs = Channel->GetCurrentMarks();
+		AddInfo(FString::Printf(TEXT("battery %.2f (%s): \"%s\""), Battery, LexToString(Channel->GetCurrentLevel()), *Text));
+		TestTrue(FString::Printf(TEXT("battery %.2f: both words whole and marked, no brace typed"), Battery), Runs.Num() == 2
+			&& Text.Mid(Runs[0].Start, Runs[0].Length) == TEXT("Green") && Text.Mid(Runs[1].Start, Runs[1].Length) == TEXT("red") && !Text.Contains(TEXT("{")));
+	}
+	RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 30.0);
+	Listener->Reset();
+	Channel->PushText(Capital, Context(0.02));
+	RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 5.0);
+	TestEqual(TEXT("battery 0.02 (Silent): the marked row is dropped"), Listener->Started.Num(), 0);
+
+	// The engineer's voice keeps its marks; the twin AI's text is drawn as barcodes, its marks stripped.
+	{
+		UDataTable* Messages = NewObject<UDataTable>(GetTransientPackage());
+		Messages->RowStruct = FAIMessageRow::StaticStruct();
+		Messages->AddRow(TEXT("A1_EntitySeen_1"), MakeRow(ETextTrigger::EntitySeen, 1, 1, TEXT("The engineer names {entity}red{/} in full.")));
+		Channel->SetMessageTable(Messages);
+		UDataTable* Twin = NewObject<UDataTable>(GetTransientPackage());
+		Twin->RowStruct = FTwinAIRow::StaticStruct();
+		FTwinAIRow TwinRow;
+		TwinRow.Part = 1;
+		TwinRow.Order = 1;
+		TwinRow.Text = FText::FromString(TEXT("A twin line with {interactable}green{/} in it."));
+		Twin->AddRow(TEXT("T_1_1"), TwinRow);
+		Channel->SetTwinTable(Twin);
+		Listener->Reset();
+		Channel->PushRow(TEXT("A1_EntitySeen_1"), Context(0.05));
+		RunUntil(Channel, Listener.Get(), [&]() { return Channel->IsTypedOut(); }, 30.0);
+		TestTrue(TEXT("The engineer's row at battery 0.05: in full, its word marked"), Channel->GetCurrentVoice() == ETextVoice::Engineer
+			&& Channel->GetCurrentText() == TEXT("The engineer names red in full.") && Channel->GetCurrentMarks().Num() == 1);
+		RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 30.0);
+		Channel->PushTwinPart(1);
+		RunUntil(Channel, Listener.Get(), [&]() { return Channel->GetCurrentVoice() == ETextVoice::Twin; }, 5.0);
+		TestTrue(TEXT("The twin AI's row: its mark stripped, no marked run"), Channel->GetCurrentText() == TEXT("A twin line with green in it.") && Channel->GetCurrentMarks().IsEmpty());
+		Channel->ClearAll();
+	}
+	Listener->Unbind();
 	return true;
 }
 
@@ -521,6 +685,18 @@ namespace NarrativeCsv
 		{
 			OutProblems.Add(FString::Printf(TEXT("%s, row %s, %s: the cell has a line break"), File, *RowName.ToString(), *Column.ToString()));
 		}
+		// The marks of a colour named in a text ({entity}red{/}): closed in the cell, naming an entry, plain words only.
+		const FString MarkProblem = UTextMarksLibrary::Validate(Cell);
+		if (!MarkProblem.IsEmpty())
+		{
+			OutProblems.Add(FString::Printf(TEXT("%s, row %s, %s: %s"), File, *RowName.ToString(), *Column.ToString(), *MarkProblem));
+		}
+	}
+
+	/** A mark's own token ({interactable}, {/}): checked by the mark's rules, not as a token of the numbers. */
+	static bool IsMarkToken(const FString& Token)
+	{
+		return Token == UTextMarksLibrary::CloseToken || (Token.Len() > 2 && !UTextMarksLibrary::GetEntryOfTokenName(Token.Mid(1, Token.Len() - 2)).IsNone());
 	}
 
 	/** Whole words of S, lowercase, with every {token} removed first. */
@@ -597,7 +773,7 @@ namespace NarrativeCsv
 					}
 					const int32 Close = Cell.Find(TEXT("}"), ESearchCase::CaseSensitive, ESearchDir::FromStart, I);
 					const FString Token = Close == INDEX_NONE ? Cell.Mid(I) : Cell.Mid(I, Close - I + 1);
-					bool bKnown = false;
+					bool bKnown = IsMarkToken(Token);
 					for (const TCHAR* Allowed : AllowedTokens)
 					{
 						bKnown |= Token.Equals(Allowed, ESearchCase::CaseSensitive);
@@ -971,7 +1147,7 @@ namespace NarrativeCsv
 				}
 				const int32 Close = Text.Find(TEXT("}"), ESearchCase::CaseSensitive, ESearchDir::FromStart, I);
 				const FString Token = Close == INDEX_NONE ? Text.Mid(I) : Text.Mid(I, Close - I + 1);
-				bool bKnown = false;
+				bool bKnown = IsMarkToken(Token);
 				for (const TCHAR* Allowed : AllowedTokens)
 				{
 					bKnown |= Token.Equals(Allowed, ESearchCase::CaseSensitive);
@@ -1074,6 +1250,10 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 		{ TEXT("a line break in a cell"), TEXT("A1_Spend_903,Spend,1,903,\"A test line,\nbroken in two.\",,,"), TEXT("line break") },
 		{ TEXT("a JumpReturn text without \"still\""), TEXT("A1_JumpReturn_904,JumpReturn,1,904,\"A return after {still} with a jump of {jump}.\",,,"),
 			TEXT("without the word \"still\"") },
+		{ TEXT("a mark not closed"), TEXT("A1_Spend_905,Spend,1,905,\"A test line with {entity}red and no end.\",,,"), TEXT("a mark not closed") },
+		{ TEXT("a mark that names no entry"), TEXT("A1_Spend_906,Spend,1,906,\"A test line with {colour}red{/} in it.\",,,"), TEXT("a mark that names no entry") },
+		{ TEXT("a mark that holds a token"), TEXT("A1_Spend_907,Spend,1,907,\"A test line with {entity}red {battery}{/} in it.\",,,"), TEXT("a token inside a mark") },
+		{ TEXT("a mark not closed in a variant"), TEXT("A1_Spend_908,Spend,1,908,\"A test line.\",\"A test variant with {interactable}green.\",,"), TEXT("a mark not closed") },
 	};
 	for (const FCase& Case : Cases)
 	{
@@ -1109,6 +1289,25 @@ bool FTextChannelCsvCheckTest::RunTest(const FString& Parameters)
 		const FString All = FString::Join(CheckTwinAI(WithLine(TwinBase, Case.Line), TEXT("DT_TwinAI.csv (copy)")), TEXT(" | "));
 		AddInfo(FString::Printf(TEXT("%s: %s"), Case.What, *All));
 		TestTrue(FString::Printf(TEXT("%s fails with a clear message (\"%s\" in: %s)"), Case.What, Case.Expected, *All), All.Contains(Case.Expected, ESearchCase::CaseSensitive));
+	}
+
+	// The marks in a prologue row too: a mark not closed, naming no entry, holding a token; a good one is accepted.
+	{
+		const FString PrologueBase = Load(TEXT("DT_Prologue.csv"));
+		const FCase PrologueCases[] = {
+			{ TEXT("a prologue row with a mark not closed"), TEXT("Wake_901,Wake,901,\"A test line with {interactable}green and no end.\""), TEXT("a mark not closed") },
+			{ TEXT("a prologue row with a mark that names no entry"), TEXT("Wake_902,Wake,902,\"A test line with {green}green{/} in it.\""), TEXT("a mark that names no entry") },
+			{ TEXT("a prologue row with a mark that holds a token"), TEXT("Wake_903,Wake,903,\"A test line with {interactable}green {home}{/} in it.\""), TEXT("a token inside a mark") },
+		};
+		for (const FCase& Case : PrologueCases)
+		{
+			const FString All = FString::Join(CheckPrologue(WithLine(PrologueBase, Case.Line), TEXT("DT_Prologue.csv (copy)")), TEXT(" | "));
+			AddInfo(FString::Printf(TEXT("%s: %s"), Case.What, *All));
+			TestTrue(FString::Printf(TEXT("%s fails with a clear message (\"%s\" in: %s)"), Case.What, Case.Expected, *All), All.Contains(Case.Expected, ESearchCase::CaseSensitive));
+		}
+		const TArray<FString> Good = CheckPrologue(WithLine(PrologueBase, TEXT("Wake_904,Wake,904,\"A test line with {interactable}green{/} and {entity}dark red{/} in it.\"")),
+			TEXT("DT_Prologue.csv (copy, good marks)"));
+		TestEqual(FString::Printf(TEXT("a prologue row with two good marks is accepted (%s)"), *FString::Join(Good, TEXT(" | "))), Good.Num(), 0);
 	}
 
 	const FString SceneBase = Load(TEXT("DT_Scenes.csv"));

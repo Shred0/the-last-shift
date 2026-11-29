@@ -6,6 +6,7 @@
 #include "Components/ActorComponent.h"
 #include "Narrative/NarrativeRows.h"
 #include "TextChannel/TextDegradation.h"
+#include "TextChannel/TextMarks.h"
 #include "TextChannel/TextTokens.h"
 #include "TextChannel/Typewriter.h"
 #include "TextChannelComponent.generated.h"
@@ -62,6 +63,11 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnTextTypingStarted, FName, RowN
  *
  * Messages come from the table given with SetMessageTable (FAIMessageRow rows). Everything runs on unscaled real
  * time: the owner's tick gives real seconds, and AdvanceSeconds can be called directly (tests).
+ *
+ * A text may hold marks (UTextMarksLibrary: "{interactable}green{/}"): the message is composed with them (the shortening
+ * keeps a marked word whole), then they are taken out before typing. What is typed, counted, held and reported
+ * (GetVisibleText, GetCurrentText) is the text without them; GetCurrentMarks gives the marked runs in its characters, for
+ * the widget to colour. The twin AI's text is drawn as barcodes: its marks are only stripped.
  *
  * The engineer answers before any row: the engineer table (SetEngineerTable, FEngineerLineRow rows) names, for a row of
  * the message table or a prologue line (a PushText with the line's row name), the engineer's lines said before it. When
@@ -222,9 +228,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
 	int32 GetTranslatedCells() const;
 
-	/** The full text of the current message, as it is being typed. */
+	/** The full text of the current message, as it is being typed (without its marks). */
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
 	FString GetCurrentText() const { return bHasCurrent ? Typewriter.GetText() : FString(); }
+
+	/** The marked words of the current message, in the characters of GetCurrentText; empty when it has none. */
+	UFUNCTION(BlueprintPure, Category = "TextChannel")
+	TArray<FTextMarkSpan> GetCurrentMarks() const { return bHasCurrent ? CurrentMarks : TArray<FTextMarkSpan>(); }
 
 	/** Level of a battery fraction, with the thresholds of the project settings (UTheLastShiftSettings::GetTextLevel). */
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
@@ -238,7 +248,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "TextChannel", meta = (Units = "s"))
 	float GetHoldSecondsFor(int32 CharCount) const;
 
-	/** The text of Row at Level, with the context's numbers: the row's variant for that level if set, else the automatic one. */
+	/**
+	 * The text of Row at Level, with the context's numbers: the row's variant for that level if set, else the automatic one.
+	 * Its marks are kept (a marked word whole at every level): a place that colours no word strips them (UTextMarksLibrary::Strip).
+	 */
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
 	static FString ComposeMessage(const FAIMessageRow& Row, ETextDegradation Level, const FTextChannelContext& Context);
 
@@ -325,6 +338,8 @@ private:
 	FQueued Current;
 	bool bHasCurrent = false;
 	ETextDegradation CurrentLevel = ETextDegradation::Full;
+	/** The current message's marked words, in the characters of the typewriter's text. */
+	TArray<FTextMarkSpan> CurrentMarks;
 	FTypewriter Typewriter;
 	EPhase Phase = EPhase::Idle;
 	/** Seconds left in Holding or Gap. */

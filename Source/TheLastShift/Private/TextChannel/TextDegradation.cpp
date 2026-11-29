@@ -3,6 +3,7 @@
 #include "TextChannel/TextDegradation.h"
 
 #include "Misc/Crc.h"
+#include "TextChannel/TextMarks.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TextDegradation)
 
@@ -13,6 +14,8 @@ namespace TextDegradationImpl
 		Word,
 		Number,
 		Token,
+		/** A marked word with its marks ({entry}words{/}): kept whole at every level. */
+		Mark,
 		Space,
 		Other
 	};
@@ -23,7 +26,10 @@ namespace TextDegradationImpl
 		FString Text;
 	};
 
-	/** Words (letters, with inner apostrophes), numbers (digits, with inner . or ,), {tokens}, runs of spaces, single other characters. */
+	/**
+	 * Words (letters, with inner apostrophes), numbers (digits, with inner . or ,), marked words with their marks
+	 * ({entry}words{/}), {tokens}, runs of spaces, single other characters.
+	 */
 	static TArray<FPiece> Split(const FString& S)
 	{
 		TArray<FPiece> Out;
@@ -34,7 +40,13 @@ namespace TextDegradationImpl
 			const TCHAR C = S[I];
 			int32 J = I + 1;
 			EPiece Kind = EPiece::Other;
-			if (C == TEXT('{'))
+			const int32 MarkLength = C == TEXT('{') ? UTextMarksLibrary::GetMarkLengthAt(S, I) : 0;
+			if (MarkLength > 0)
+			{
+				Kind = EPiece::Mark;
+				J = I + MarkLength;
+			}
+			else if (C == TEXT('{'))
 			{
 				int32 K = I + 1;
 				while (K < N && (FChar::IsAlnum(S[K]) || S[K] == TEXT('_')))
@@ -157,7 +169,7 @@ namespace TextDegradationImpl
 
 	/**
 	 * Keeps the opening of about one word in three (chosen from the word and its position, so always the same), every
-	 * number and every token, separated by single spaces; punctuation goes.
+	 * number, every token and every marked word whole, separated by single spaces; punctuation goes.
 	 */
 	static FString Scatter(const TArray<FPiece>& Pieces)
 	{
@@ -165,7 +177,7 @@ namespace TextDegradationImpl
 		int32 WordIndex = 0;
 		for (const FPiece& Piece : Pieces)
 		{
-			if (Piece.Kind == EPiece::Number || Piece.Kind == EPiece::Token)
+			if (Piece.Kind == EPiece::Number || Piece.Kind == EPiece::Token || Piece.Kind == EPiece::Mark)
 			{
 				Kept.Add(Piece.Text);
 			}

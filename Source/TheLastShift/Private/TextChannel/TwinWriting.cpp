@@ -4,6 +4,7 @@
 
 #include "Engine/DataTable.h"
 #include "Narrative/NarrativeRows.h"
+#include "TextChannel/TextMarks.h"
 
 namespace TwinWriting
 {
@@ -36,7 +37,8 @@ namespace TwinWriting
 				const FLogRow* Row = reinterpret_cast<const FLogRow*>(Pair.Value);
 				if (Row->Order == Order)
 				{
-					return Row->Text;
+					// Shown on a terminal's surface and in the archive, which colour no word: a mark is only stripped.
+					return UTextMarksLibrary::StripText(Row->Text);
 				}
 			}
 		}
@@ -105,7 +107,7 @@ namespace TwinWriting
 		{
 			if (const FTwinAIRow* Row = Table->FindRow<FTwinAIRow>(Name, TEXT("TwinWriting"), false))
 			{
-				Texts.Add(Row->Text);
+				Texts.Add(UTextMarksLibrary::StripText(Row->Text));
 			}
 		}
 		return Texts;

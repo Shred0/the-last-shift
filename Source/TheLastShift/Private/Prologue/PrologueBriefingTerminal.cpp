@@ -14,6 +14,7 @@
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
 #include "TextChannel/TextChannelComponent.h"
+#include "TextChannel/TextMarks.h"
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
@@ -73,13 +74,14 @@ void APrologueBriefingTerminal::HandleLine(UWorld* World, FName Group)
 		{
 			const FEngineerLineRow* Line = Engineer->FindRow<FEngineerLineRow>(LineName, TEXT("Briefing"), false);
 			Rows.Add(LineName);
-			Weights.Add(FMath::Max(1.f, Line ? static_cast<float>(Line->Text.ToString().Len()) : 1.f));
+			// A row's length is its text's without its marks: a mark is not typed.
+			Weights.Add(FMath::Max(1.f, Line ? static_cast<float>(UTextMarksLibrary::Strip(Line->Text.ToString()).Len()) : 1.f));
 			TotalWeight += Weights.Last();
 			++EngineerLines;
 		}
 		const FPrologueRow* Row = Table ? Table->FindRow<FPrologueRow>(RowName, TEXT("Briefing"), false) : nullptr;
 		Rows.Add(RowName);
-		Weights.Add(FMath::Max(1.f, Row ? static_cast<float>(Row->Text.ToString().Len()) : 1.f));
+		Weights.Add(FMath::Max(1.f, Row ? static_cast<float>(UTextMarksLibrary::Strip(Row->Text.ToString()).Len()) : 1.f));
 		TotalWeight += Weights.Last();
 	}
 	if (GroupRows.IsEmpty())

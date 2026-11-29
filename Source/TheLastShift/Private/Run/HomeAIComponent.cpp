@@ -18,6 +18,7 @@
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
 #include "TextChannel/TextChannelComponent.h"
+#include "TextChannel/TextMarks.h"
 #include "Time/HomeStateSubsystem.h"
 #include "Time/TimeStateSubsystem.h"
 
@@ -467,7 +468,8 @@ namespace HomeAIImpl
 			Context.BatteryFraction = Home->GetBatteryFraction();
 		}
 		const ETextDegradation Level = UTheLastShiftSettings::Get()->GetTextLevel(Context.BatteryFraction);
-		const FString Text = UTextChannelComponent::ComposeMessage(Row, Level, Context);
+		// StdCore's travel screen colours no word: a mark is only stripped, and its reading time is the text's without it.
+		const FString Text = UTextMarksLibrary::Strip(UTextChannelComponent::ComposeMessage(Row, Level, Context));
 		UE_LOG(LogTextChannel, Log, TEXT("Travel label for %s: '%s' at %s (battery %.3f): \"%s\"."), *What, *RowName.ToString(), LexToString(Level),
 			Context.BatteryFraction, *Text);
 		if (Text.IsEmpty())

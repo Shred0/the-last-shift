@@ -5,6 +5,7 @@
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "Narrative/NarrativeRows.h"
+#include "TextChannel/TextMarks.h"
 #include "TextChannel/TwinWriting.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TheLastShiftSettings)
@@ -287,7 +288,8 @@ FText UTheLastShiftSettings::GetEndingText(FName RowName) const
 {
 	const UDataTable* Table = LoadEndingsTable();
 	const FEndingRow* Row = Table ? Table->FindRow<FEndingRow>(RowName, TEXT("Ending"), false) : nullptr;
-	return Row ? Row->Text : FText::GetEmpty();
+	// The ending's scene and the loss screen are StdCore's and colour no word: a mark is only stripped.
+	return Row ? UTextMarksLibrary::StripText(Row->Text) : FText::GetEmpty();
 }
 
 UDataTable* UTheLastShiftSettings::LoadScenesTable() const

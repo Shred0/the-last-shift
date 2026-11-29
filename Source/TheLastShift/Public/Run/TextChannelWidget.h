@@ -5,10 +5,13 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "TextChannel/TextDegradation.h"
+#include "TextChannel/TextMarks.h"
 #include "TextChannelWidget.generated.h"
 
 class UBorder;
+class UDataTable;
 class UOverlay;
+class URichTextBlock;
 class UStdBarcodeText;
 class UTextBlock;
 class UTextChannelComponent;
@@ -20,7 +23,10 @@ class UTextChannelComponent;
  * a home AI's text block in the engineer's colour, with a thin bar of that colour along the left edge of the box
  * (VoiceBarWidth), so that the two read apart at a glance. Hides on
  * OnVisibilityChanged: it holds no copy of any value and decides nothing. Engine font; each voice in its colour of
- * UTheLastShiftSettings::TextColors (never a scan colour). The tree is built in C++, so the class is used as is; created
+ * UTheLastShiftSettings::TextColors (never a scan colour), but for its marked words: a message with a marked word
+ * (UTextChannelComponent::GetCurrentMarks) is drawn by an engine rich text block with the same font, wrap and colour, each
+ * marked word in the colour its legend's entry shows now (UScanColorChoice::GetColor, read when the text is drawn and
+ * again when a colour changes). A message with no marked word is drawn by the plain text block, as before. The tree is built in C++, so the class is used as is; created
  * by the pawn, which owns the HUD.
  */
 UCLASS()
@@ -79,6 +85,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "TextChannel|UI")
 	bool IsShowingEngineer() const;
 
+	/** True while a message with a marked word is on screen (drawn by the rich text block). */
+	UFUNCTION(BlueprintPure, Category = "TextChannel|UI")
+	bool IsShowingMarks() const;
+
+	/** The rich text's markup of the typed part Visible of a text with the marked runs Marks (each run in its entry's style). */
+	static FString BuildMarkup(const FString& Visible, const TArray<FTextMarkSpan>& Marks);
+
+	/** The rich text block that draws a message with a marked word. */
+	URichTextBlock* GetRichTextBlock() const { return Rich_Message; }
+
 	/** The bar along the left edge of an engineer's message. */
 	UBorder* GetVoiceBar() const { return Border_Voice; }
 
@@ -99,6 +115,9 @@ protected:
 
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "TextChannel|UI")
 	TObjectPtr<UTextBlock> Text_Message;
+
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "TextChannel|UI")
+	TObjectPtr<URichTextBlock> Rich_Message;
 
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "TextChannel|UI")
 	TObjectPtr<UBorder> Border_Voice;
@@ -122,6 +141,18 @@ private:
 	void ApplyStyle();
 	void Bind(UTextChannelComponent* InChannel);
 	void Refresh();
+	/** The rich text's styles (the voice's colour, each entry's) made again when one of their colours changed. */
+	void UpdateMarkStyles(const FLinearColor& VoiceColor);
+
+	/** The rich text's style set, made by the widget (transient). */
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> MarkStyles;
+
+	/** The colours the styles were made with (None: the voice's). */
+	TMap<FName, FLinearColor> MarkStyleColors;
+	FDelegateHandle ColorsChangedHandle;
+	/** The current message's marked words, as the channel gave them. */
+	TArray<FTextMarkSpan> Marks;
 
 	TWeakObjectPtr<UTextChannelComponent> Channel;
 	FString ShownText;

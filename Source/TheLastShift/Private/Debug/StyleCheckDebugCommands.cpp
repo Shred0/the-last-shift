@@ -13,7 +13,9 @@
 //    first) waiting for a key: its label's contrast against its fill (the 3% of its middle farthest from the fill's median)
 //    within 10 levels of a focused main menu button's (at rest, its row in view: of the settings' Back button's); waiting,
 //    the focused look (the accent fill), its text read and logged; with StdCore's style off for the
-//    session, the key buttons' labels in the theme's text colour, as before.
+//    session, the key buttons' labels in the theme's text colour, as before. Each key button is measured once its row is in
+//    view (scrolled into its list and its geometry inside the list's, unchanged over two frames), before it is focused,
+//    hovered and shot. A row's length and fit are those of its text without its marks ({entity}red{/}).
 //  - Prologue_Home: the text channel's font with a home AI row and an engineer's row (fixture rows); the monitors' plates
 //    and the terminals' plates (black from 2 m, mean level at most 20); the rack lights (blinking each on its own rhythm,
 //    hidden while Stopped with a frame of at most 2 levels before the first scan, not in a scan's capture, still behind
@@ -35,6 +37,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/InputKeySelector.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/ScrollBox.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextBlock.h"
@@ -82,6 +85,7 @@
 #include "Settings/StdProjectSettings.h"
 #include "Styling/CoreStyle.h"
 #include "TextChannel/TextChannelComponent.h"
+#include "TextChannel/TextMarks.h"
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
 #include "TlsDebugCommon.h"
@@ -703,7 +707,8 @@ namespace StyleCheck
 			{
 				continue;
 			}
-			const FString Text = TextProp->GetPropertyValue_InContainer(Row.Value).ToString();
+			// A mark is not text: a row's length and its fit are those of its text without its marks.
+			const FString Text = UTextMarksLibrary::Strip(TextProp->GetPropertyValue_InContainer(Row.Value).ToString());
 			if (Text.Len() > Best.Len())
 			{
 				Best = Text;
@@ -844,6 +849,77 @@ namespace StyleCheck
 		return G.Keys.IsValidIndex(I) ? G.Keys[I].Get() : nullptr;
 	}
 
+	/** The scroll box that holds Widget, through the user widgets it is nested in (a rebinding row); null when none. */
+	static UScrollBox* ScrollBoxOf(UWidget* Widget)
+	{
+		UWidget* At = Widget;
+		while (At)
+		{
+			if (UScrollBox* Box = Cast<UScrollBox>(At->GetParent()))
+			{
+				return Box;
+			}
+			if (At->GetParent())
+			{
+				At = At->GetParent();
+				continue;
+			}
+			// The root of a nested user widget's tree: go on from the user widget in its parent's tree.
+			const UWidgetTree* Tree = Cast<UWidgetTree>(At->GetOuter());
+			At = Tree ? Cast<UUserWidget>(Tree->GetOuter()) : nullptr;
+		}
+		return nullptr;
+	}
+
+	/** A widget's box in absolute pixels. */
+	static FBox2D AbsoluteBox(const UWidget* Widget)
+	{
+		const FGeometry& Geo = Widget->GetCachedGeometry();
+		const FVector2D P0 = FVector2D(Geo.GetAbsolutePosition());
+		return FBox2D(P0, P0 + FVector2D(Geo.GetAbsoluteSize()));
+	}
+
+	/** The key button I's box on the last poll, for "unchanged over two frames". */
+	static FBox2D GLastKeyBox(ForceInit);
+	static uint64 GLastKeyFrame = 0;
+
+	/**
+	 * The key button I is in view: its geometry inside its scroll box's (1 px allowed), not empty, and the same as at the
+	 * last poll a frame or more before (the list has stopped scrolling). A button in no scroll box is in view.
+	 */
+	static bool KeyInView(int32 I)
+	{
+		UInputKeySelector* K = KeyAt(I);
+		if (!K)
+		{
+			return true;
+		}
+		const UScrollBox* Box = ScrollBoxOf(K);
+		const FBox2D Key = AbsoluteBox(K);
+		bool bInside = Key.GetSize().X > 1.0 && Key.GetSize().Y > 1.0;
+		if (Box)
+		{
+			const FBox2D List = AbsoluteBox(Box);
+			bInside &= Key.Min.X >= List.Min.X - 1.0 && Key.Min.Y >= List.Min.Y - 1.0 && Key.Max.X <= List.Max.X + 1.0 && Key.Max.Y <= List.Max.Y + 1.0;
+		}
+		const bool bSteady = GLastKeyFrame != 0 && GFrameCounter > GLastKeyFrame && GLastKeyBox.bIsValid && Key.Equals(GLastKeyBox, 0.5);
+		GLastKeyBox = Key;
+		GLastKeyFrame = GFrameCounter;
+		return bInside && bSteady;
+	}
+
+	/** Scrolls the key button I's row into its list (no animation) and starts the wait for it to be in view. */
+	static void ScrollKeyIntoView(int32 I)
+	{
+		UInputKeySelector* K = KeyAt(I);
+		if (UScrollBox* Box = K ? ScrollBoxOf(K) : nullptr)
+		{
+			Box->ScrollWidgetIntoView(K, false, EDescendantScrollDestination::IntoView);
+		}
+		GLastKeyBox = FBox2D(ForceInit);
+		GLastKeyFrame = 0;
+	}
+
 	static FVector2D WidgetPoint(const UWidget* Widget)
 	{
 		if (!Widget)
@@ -944,6 +1020,9 @@ namespace StyleCheck
 				const bool bRest = Pose == 2;
 				const FString Name = FString::Printf(TEXT("%sRebinding_Key%s%s"), I == 0 ? TEXT("") : TEXT("_"), bRest ? TEXT("Rest") : bHover ? TEXT("Hovered") : TEXT("Focused"),
 					I == 0 ? TEXT("") : *FString::Printf(TEXT("_%d"), I));
+				// The row in view before it is focused, hovered or shot: the list scrolled to it and its geometry inside the list's.
+				S.Add(Do(Name + TEXT(": its row scrolled into view"), [I]() { ScrollKeyIntoView(I); return 0.f; }));
+				S.Add(WaitFor(Name + TEXT(": its row in view"), [I]() { return KeyInView(I); }, 3.f));
 				S.Add(Do(Name + TEXT(": pose"), [I, bHover, bRest]()
 				{
 					UInputKeySelector* K = KeyAt(I);
@@ -971,6 +1050,8 @@ namespace StyleCheck
 					}
 					return 0.35f;
 				}));
+				S.Add(Do(Name + TEXT(": in view again before the shot"), []() { GLastKeyBox = FBox2D(ForceInit); GLastKeyFrame = 0; return 0.f; }));
+				S.Add(WaitFor(Name + TEXT(": its row still in view"), [I]() { return KeyInView(I); }, 3.f));
 				S.Add(Do(Name + TEXT(": shot"), [I, Name]()
 				{
 					if (KeyAt(I))

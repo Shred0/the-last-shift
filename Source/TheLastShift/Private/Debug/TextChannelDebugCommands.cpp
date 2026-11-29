@@ -3,7 +3,9 @@
 // Debug console commands for the home AI's text channel (Brief 6): tls.Text.Push, tls.Text.Trigger, tls.Text.Say,
 // tls.Text.Print, tls.Text.State and tls.TextChannelTest. The battery is set with tls.Home.Set. tls.TextChannelTest
 // runs on the core ticker, so it survives map changes, and reads the neutral fixture tables of NarrativeFixture, never
-// the rows of Narrative/ (Brief 7). Development builds only.
+// the rows of Narrative/ (Brief 7). Development builds only. In area 1 it also checks the marks of a colour named in a text
+// ({interactable}green{/}): on a channel of its own bound to the HUD's widget, typed character by character, each marked
+// text is shot against the same text without marks (shots to Saved/Screenshots/Brief57).
 
 #include "Debug/HomeTestListener.h"
 #include "Debug/NarrativeFixture.h"
@@ -15,6 +17,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/RichTextBlock.h"
 #include "Components/TextBlock.h"
 #include "Containers/Ticker.h"
 #include "Energy/EnergySubsystem.h"
@@ -26,6 +29,8 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Entity/Entity.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Flow/StdFlowSubsystem.h"
 #include "Framework/StdPlayerController.h"
 #include "GameFramework/Character.h"
@@ -35,20 +40,27 @@
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "ImageUtils.h"
+#include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
+#include "Rendering/SlateRenderer.h"
+#include "Run/ArchiveScreenWidget.h"
 #include "Run/HomeAIComponent.h"
 #include "Run/RunActListWidget.h"
+#include "Run/RunSceneSubsystem.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TextChannelWidget.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "TextChannel/TextChannelComponent.h"
+#include "TextChannel/TextMarks.h"
 #include "TheLastShift.h"
 #include "Time/HomeStateSubsystem.h"
 #include "Time/TimeStateSubsystem.h"
 #include "UI/InteractPromptWidget.h"
 #include "UI/StdRadialProgress.h"
+#include "UI/StdUIStyle.h"
 #include "UnrealClient.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/SWindow.h"
@@ -227,6 +239,11 @@ namespace TextDebug
 		/** Brief 20: the channel an engineer's row was pushed on before a travel; the engineer's text at a battery. */
 		TWeakObjectPtr<UTextChannelComponent> EngineerChannel;
 		FString EngineerText;
+		/** The marks' part: the message typed on the test's channel, its marked runs and the characters typed; a typing time. */
+		FString MarkText;
+		TArray<FTextMarkSpan> MarkMarks;
+		int32 MarkChars = 0;
+		double MarkTypingSeconds = -1.0;
 	};
 	static FRun GRun;
 
@@ -630,6 +647,11 @@ namespace TextDebug
 		FBox2D Rect = FBox2D(ForceInit);
 		/** The engineer's bar, in the shot's pixels (invalid when it is not shown): left out of the glyphs' sample (Brief 21). */
 		FBox2D BarRect = FBox2D(ForceInit);
+		/** The folder of Saved/Screenshots the shot is saved to. */
+		FString Folder = TEXT("Brief20");
+		/** The widget's shown text and whether it drew marks, when the shot was taken (the marks' part). */
+		FString Shown;
+		bool bRich = false;
 	};
 	static FUIShot GUIShot;
 	static FDelegateHandle GUIShotHandle;
@@ -644,7 +666,7 @@ namespace TextDebug
 		GUIShot.Pixels = Pixels;
 		TArray64<uint8> Png;
 		FImageUtils::PNGCompressImageArray(Width, Height, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
-		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief20"), GUIShot.Label + TEXT(".png")));
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), GUIShot.Folder, GUIShot.Label + TEXT(".png")));
 		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
 		FFileHelper::SaveArrayToFile(Png, *Path);
 		Note(FString::Printf(TEXT("shot %s saved (%d x %d): %s"), *GUIShot.Label, Width, Height, *Path));
@@ -652,10 +674,11 @@ namespace TextDebug
 	}
 
 	/** A shot of the game's window with its UI; the text box's rectangle is taken now, in the shot's pixels. */
-	static void RequestUIShot(const FString& Label)
+	static void RequestUIShot(const FString& Label, const TCHAR* Folder = TEXT("Brief20"))
 	{
 		GUIShot = FUIShot();
 		GUIShot.Label = Label;
+		GUIShot.Folder = Folder;
 		const UTextChannelWidget* Widget = FindWidget<UTextChannelWidget>(W());
 		FBox2D Rect = Widget ? Widget->GetShownRect() : FBox2D(ForceInit);
 		FBox2D Bar(ForceInit);
@@ -952,6 +975,622 @@ namespace TextDebug
 	}
 
 	// --- tls.TextChannelTest ---
+
+
+	// --- The marks of a colour named in a text: the word drawn in its entry's colour (criteria 4 and 7) ---
+
+	/** The fixture's marked rows (orders 901 to 999: no narrative row uses them). */
+	static const TCHAR* MarkHomeRow = TEXT("A1_Spend_901");
+	static const TCHAR* MarkTwoRow = TEXT("A1_Spend_902");
+	static const TCHAR* MarkEngineerRow = TEXT("A1_EntitySeen_901");
+	static const TCHAR* MarkEngineerPlainRow = TEXT("A1_EntitySeen_902");
+	static const TCHAR* MarkHomeText = TEXT("Fixture marked line of act 1: the terminals of the tests are shown in {interactable}green{/} in the scans, battery {battery}.");
+	static const TCHAR* MarkTwoText = TEXT("Fixture line with two marks: {interactable}green{/} for the terminals and {entity}red{/} for what moves.");
+	static const TCHAR* MarkEngineerText = TEXT("Fixture engineer line: what moves shows in {entity}red{/} in my scans now.");
+
+	/** The shots of the marks part, by name (the shot pipeline's own copy). */
+	static TMap<FString, FUIShot> GMarkShots;
+	/** The test's own channel, never ticked: the widget is bound to it, and its typing is advanced character by character. */
+	static TStrongObjectPtr<UTextChannelComponent> GMarkChannel;
+	/** The colour choice of Interactable as the run found it, to put back. */
+	static bool GMarkHadChoice = false;
+	static FScanColorHSV GMarkSavedChoice;
+
+	static UDataTable* FixtureMessages() { return UTheLastShiftSettings::Get()->LoadAIMessagesTable(); }
+
+	static void AddFixtureRow(const TCHAR* Name, ETextTrigger Trigger, int32 Order, const FString& Text)
+	{
+		FAIMessageRow Row;
+		Row.Trigger = Trigger;
+		Row.Act = 1;
+		Row.Order = Order;
+		Row.Text = FText::FromString(Text);
+		FixtureMessages()->AddRow(FName(Name), Row);
+	}
+
+	static FTextChannelContext BatteryContext(double Battery)
+	{
+		FTextChannelContext Context = SampleContext(W(), TOptional<double>(Battery));
+		return Context;
+	}
+
+	/** The composed text of a fixture row at a battery (marks kept), as the channel composes it. */
+	static FString Composed(const TCHAR* Row, double Battery)
+	{
+		const FAIMessageRow* R = FixtureMessages()->FindRow<FAIMessageRow>(FName(Row), TEXT("Marks"), false);
+		const UTextChannelComponent* C = GMarkChannel.Get();
+		if (!R || !C)
+		{
+			return FString();
+		}
+		const bool bEngineer = UTextChannelComponent::GetVoiceForTrigger(R->Trigger) == ETextVoice::Engineer;
+		return UTextChannelComponent::ComposeMessage(*R, bEngineer ? ETextDegradation::Full : C->GetLevelForBattery(Battery), BatteryContext(Battery));
+	}
+
+	/** Advances the test's channel until Chars characters are typed (-1: all of them). */
+	static void TypeTo(int32 Chars)
+	{
+		UTextChannelComponent* C = GMarkChannel.Get();
+		for (int32 Guard = 0; C && Guard < 40000; ++Guard)
+		{
+			const int32 Len = C->GetVisibleText().Len();
+			if ((Chars < 0 && C->IsTypedOut()) || (Chars >= 0 && Len >= Chars) || !C->IsBusy())
+			{
+				break;
+			}
+			C->AdvanceSeconds(0.004f);
+		}
+	}
+
+	static void BindWidgetTo(UTextChannelComponent* C)
+	{
+		if (UTextChannelWidget* Widget = FindWidget<UTextChannelWidget>(W()))
+		{
+			Widget->SetChannel(C);
+		}
+	}
+
+	static void AddMarkShot(TArray<FStep>& S, const FString& Name)
+	{
+		// A frame for the widget's layout, then the shot with its UI.
+		S.Add(Do(Name + TEXT(": shot"), [Name]() { RequestUIShot(Name, TEXT("Brief57")); return 0.f; }));
+		S.Add(WaitFor(Name + TEXT(": shot taken"), []() { return GUIShot.bReady; }, 5.f, [Name]()
+		{
+			FUIShot Copy = GUIShot;
+			if (const UTextChannelWidget* Widget = FindWidget<UTextChannelWidget>(W()))
+			{
+				Copy.Shown = Widget->GetShownText();
+				Copy.bRich = Widget->IsShowingMarks();
+			}
+			GMarkShots.Add(Name, MoveTemp(Copy));
+			return 0.f;
+		}));
+	}
+
+	static int32 MaxC(const FColor& C) { return FMath::Max3(C.R, C.G, C.B); }
+
+	/** Hue of an on-screen colour in degrees, -1 for a grey. */
+	static float HueOf(const FColor& C)
+	{
+		const FLinearColor HSV = FLinearColor(C.R / 255.f, C.G / 255.f, C.B / 255.f).LinearRGBToHSV();
+		return HSV.G < 0.15f ? -1.f : HSV.R;
+	}
+
+	static float HueDistance(float A, float B)
+	{
+		const float D = FMath::Abs(A - B);
+		return FMath::Min(D, 360.f - D);
+	}
+
+	/** The pixels of the box common to two shots, inset by 2 pixels. */
+	static FIntRect CommonRect(const FUIShot& A, const FUIShot& B)
+	{
+		const FBox2D R = A.Rect.bIsValid && B.Rect.bIsValid ? FBox2D(FVector2D::Min(A.Rect.Min, B.Rect.Min), FVector2D::Max(A.Rect.Max, B.Rect.Max)) : FBox2D(ForceInit);
+		if (!R.bIsValid)
+		{
+			return FIntRect();
+		}
+		return FIntRect(FMath::Clamp(FMath::FloorToInt32(R.Min.X) + 2, 0, A.Width), FMath::Clamp(FMath::FloorToInt32(R.Min.Y) + 2, 0, A.Height),
+			FMath::Clamp(FMath::CeilToInt32(R.Max.X) - 2, 0, A.Width), FMath::Clamp(FMath::CeilToInt32(R.Max.Y) - 2, 0, A.Height));
+	}
+
+	static bool InBarOf(const FUIShot& Shot, int32 X, int32 Y)
+	{
+		const FBox2D& B = Shot.BarRect;
+		return B.bIsValid && X >= B.Min.X - 2 && X <= B.Max.X + 2 && Y >= B.Min.Y - 2 && Y <= B.Max.Y + 2;
+	}
+
+	/** One character's advance on screen in the channel's font, in pixels. */
+	static float CharAdvance()
+	{
+		const UTextChannelWidget* Widget = FindWidget<UTextChannelWidget>(W());
+		if (!Widget || !FSlateApplication::IsInitialized())
+		{
+			return 11.f;
+		}
+		const float Scale = Widget->GetRichTextBlock() ? Widget->GetRichTextBlock()->GetCachedGeometry().Scale : 1.f;
+		const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		return static_cast<float>(Measure->Measure(TEXT("MMMMMMMMMM"), StdUIStyle::MakeFont(FMath::Clamp(Widget->FontSize, 8, 48)), Scale).X) / 10.f;
+	}
+
+	/**
+	 * The same characters typed with and without their marks: the glyphs are at the same places (no brace, nothing more and
+	 * nothing less shown: every pixel lit in one is lit in the other, but for a pixel or two of the glyphs' edges).
+	 */
+	static void CheckSameGlyphs(const FString& Label, const FUIShot& M, const FUIShot& P, int32 Chars)
+	{
+		const FIntRect R = CommonRect(M, P);
+		int32 Lit = 0, Xor = 0;
+		for (int32 Y = R.Min.Y; Y < R.Max.Y; ++Y)
+		{
+			for (int32 X = R.Min.X; X < R.Max.X; ++X)
+			{
+				if (InBarOf(M, X, Y))
+				{
+					continue;
+				}
+				const bool bM = MaxC(M.Pixels[Y * M.Width + X]) >= 60;
+				const bool bP = MaxC(P.Pixels[Y * P.Width + X]) >= 60;
+				Lit += bP ? 1 : 0;
+				Xor += bM != bP ? 1 : 0;
+			}
+		}
+		const bool bText = M.Shown == P.Shown && M.Shown.Len() == Chars && !M.Shown.Contains(TEXT("{")) && !M.Shown.Contains(TEXT("}"));
+		Check(R.Area() > 0 && (Chars == 0 || Lit > 0) && Xor <= Lit / 50 + 6 && bText,
+			FString::Printf(TEXT("%s: %d characters typed, the widget shows \"%s\" (no brace, the characters typed); the glyphs are those of the same text without marks: %d of %d lit pixels differ (at most %d)"),
+				*Label, Chars, *M.Shown, Xor, Lit, Lit / 50 + 6));
+	}
+
+	/**
+	 * The marked words' glyphs in their entries' colours and every other glyph in the voice's: the pixels that differ from
+	 * the same text without marks, each given to the entry whose hue it is nearest (within 30 degrees), are within 12
+	 * degrees of hue of that entry's colour, their core (the brightest tenth) within 20 levels of it, and they lie within the
+	 * word's own characters; the pixels that do not differ hold the voice's colour (their brightest, within 14 levels).
+	 */
+	static void CheckMarkedColours(const FString& Label, const FUIShot& M, const FUIShot& P, const TArray<FTextMarkSpan>& Marks, bool bEngineer)
+	{
+		const FSuitTextColors& Colors = UTheLastShiftSettings::GetTextColors();
+		const FColor Voice = OnScreen(bEngineer ? Colors.Engineer : Colors.HomeAI);
+		const FIntRect R = CommonRect(M, P);
+		struct FEntryRead
+		{
+			FName Entry;
+			FColor Target;
+			int32 Chars = 0;
+			TArray<FIntPoint> Points;
+		};
+		TArray<FEntryRead> Reads;
+		for (const FTextMarkSpan& Mark : Marks)
+		{
+			FEntryRead* Read = Reads.FindByPredicate([&Mark](const FEntryRead& E) { return E.Entry == Mark.Entry; });
+			if (!Read)
+			{
+				Read = &Reads.AddDefaulted_GetRef();
+				Read->Entry = Mark.Entry;
+				Read->Target = OnScreen(UScanColorChoice::GetColor(Mark.Entry));
+			}
+			Read->Chars += Mark.Length;
+		}
+		int32 Changed = 0, Other = 0;
+		TArray<FColor> Same;
+		for (int32 Y = R.Min.Y; Y < R.Max.Y; ++Y)
+		{
+			for (int32 X = R.Min.X; X < R.Max.X; ++X)
+			{
+				if (InBarOf(M, X, Y))
+				{
+					continue;
+				}
+				const FColor& A = M.Pixels[Y * M.Width + X];
+				const FColor& B = P.Pixels[Y * P.Width + X];
+				const int32 Diff = FMath::Max3(FMath::Abs(A.R - B.R), FMath::Abs(A.G - B.G), FMath::Abs(A.B - B.B));
+				if (Diff <= 20)
+				{
+					if (MaxC(A) >= 60)
+					{
+						Same.Add(A);
+					}
+					continue;
+				}
+				++Changed;
+				const float Hue = HueOf(A);
+				FEntryRead* Best = nullptr;
+				float BestDistance = 30.f;
+				for (FEntryRead& Read : Reads)
+				{
+					const float D = Hue < 0.f ? 999.f : HueDistance(Hue, HueOf(Read.Target));
+					if (D <= BestDistance)
+					{
+						BestDistance = D;
+						Best = &Read;
+					}
+				}
+				if (Best)
+				{
+					Best->Points.Emplace(X, Y);
+				}
+				else
+				{
+					++Other;
+				}
+			}
+		}
+		const float Advance = CharAdvance();
+		for (const FEntryRead& Read : Reads)
+		{
+			int32 Top = 0;
+			for (const FIntPoint& Pt : Read.Points)
+			{
+				Top = FMath::Max(Top, MaxC(M.Pixels[Pt.Y * M.Width + Pt.X]));
+			}
+			int64 R0 = 0, G0 = 0, B0 = 0;
+			int32 Core = 0;
+			double SinSum = 0.0, CosSum = 0.0;
+			FBox2D Box(ForceInit);
+			for (const FIntPoint& Pt : Read.Points)
+			{
+				const FColor& C = M.Pixels[Pt.Y * M.Width + Pt.X];
+				Box += FVector2D(Pt.X, Pt.Y);
+				if (MaxC(C) * 2 >= Top)
+				{
+					const float H = HueOf(C);
+					if (H >= 0.f)
+					{
+						SinSum += FMath::Sin(FMath::DegreesToRadians(H));
+						CosSum += FMath::Cos(FMath::DegreesToRadians(H));
+					}
+				}
+				if (MaxC(C) * 10 >= Top * 9)
+				{
+					R0 += C.R; G0 += C.G; B0 += C.B; ++Core;
+				}
+			}
+			const float MeanHue = FMath::Fmod(FMath::RadiansToDegrees(static_cast<float>(FMath::Atan2(SinSum, CosSum))) + 360.f, 360.f);
+			const FColor CoreMean = Core > 0 ? FColor(static_cast<uint8>(R0 / Core), static_cast<uint8>(G0 / Core), static_cast<uint8>(B0 / Core)) : FColor::Black;
+			const float Width = Box.bIsValid ? static_cast<float>(Box.Max.X - Box.Min.X + 1) : 0.f;
+			const float MaxWidth = (Read.Chars + 1) * Advance + 2.f;
+			const bool bHue = Read.Points.Num() >= 8 && HueDistance(MeanHue, HueOf(Read.Target)) <= 12.f;
+			const bool bCore = Core > 0 && Near(CoreMean, Read.Target, 20);
+			Check(bHue && bCore && Width <= MaxWidth,
+				FString::Printf(TEXT("%s: the %s word's %d glyph pixels: hue %.0f (its entry's %.0f, within 12), core (%d, %d, %d) over %d pixels (its entry's (%d, %d, %d), within 20), %.0f px wide (its %d characters: at most %.0f)"),
+					*Label, *Read.Entry.ToString(), Read.Points.Num(), MeanHue, HueOf(Read.Target), CoreMean.R, CoreMean.G, CoreMean.B, Core, Read.Target.R, Read.Target.G,
+					Read.Target.B, Width, Read.Chars, MaxWidth));
+		}
+		// The glyphs that do not differ: in the voice's colour, as before.
+		int32 TopSame = 0;
+		for (const FColor& C : Same)
+		{
+			TopSame = FMath::Max(TopSame, C.R * 2 + C.G * 5 + C.B);
+		}
+		int64 R1 = 0, G1 = 0, B1 = 0;
+		int32 N1 = 0;
+		for (const FColor& C : Same)
+		{
+			if ((C.R * 2 + C.G * 5 + C.B) * 100 >= TopSame * 92)
+			{
+				R1 += C.R; G1 += C.G; B1 += C.B; ++N1;
+			}
+		}
+		const FColor SameMean = N1 > 0 ? FColor(static_cast<uint8>(R1 / N1), static_cast<uint8>(G1 / N1), static_cast<uint8>(B1 / N1)) : FColor::Black;
+		Check(N1 >= 10 && Near(SameMean, Voice, 14) && Other <= FMath::Max(6, Changed / 20),
+			FString::Printf(TEXT("%s: every other glyph in the %s colour: the brightest of the %d unchanged glyph pixels (%d, %d, %d), the voice's (%d, %d, %d) within 14; %d of %d changed pixels in no entry's hue"),
+				*Label, bEngineer ? TEXT("Engineer") : TEXT("HomeAI"), Same.Num(), SameMean.R, SameMean.G, SameMean.B, Voice.R, Voice.G, Voice.B, Other, Changed));
+	}
+
+	/**
+	 * A marked text and the same text without marks on the test's channel, each typed to Chars characters (-1: all), shot.
+	 * Push gives the marked message; the reference is the marked text composed and stripped, said at full battery (unchanged
+	 * by the shortening) in the same voice.
+	 */
+	static void AddMarkPair(TArray<FStep>& S, const FString& Name, const TCHAR* Row, double Battery, TFunction<int32(int32)> Chars, bool bColours)
+	{
+		S.Add(Do(Name + TEXT(": the marked row typed"), [Row, Battery, Chars]()
+		{
+			UTextChannelComponent* C = GMarkChannel.Get();
+			C->ClearAll();
+			C->PushRow(FName(Row), BatteryContext(Battery));
+			TypeTo(-1);
+			const int32 Len = C->GetCurrentText().Len();
+			C->ClearAll();
+			C->PushRow(FName(Row), BatteryContext(Battery));
+			TypeTo(Chars(Len));
+			GRun.MarkText = C->GetCurrentText();
+			GRun.MarkMarks = C->GetCurrentMarks();
+			GRun.MarkChars = C->GetVisibleText().Len();
+			return 0.15f;
+		}));
+		AddMarkShot(S, Name + TEXT("_Marked"));
+		S.Add(Do(Name + TEXT(": the same text without marks typed"), [Row]()
+		{
+			UTextChannelComponent* C = GMarkChannel.Get();
+			C->ClearAll();
+			const FAIMessageRow* R = FixtureMessages()->FindRow<FAIMessageRow>(FName(Row), TEXT("Marks"), false);
+			if (R && UTextChannelComponent::GetVoiceForTrigger(R->Trigger) == ETextVoice::Engineer)
+			{
+				C->PushRow(FName(MarkEngineerPlainRow), BatteryContext(1.0));
+			}
+			else
+			{
+				C->PushText(GRun.MarkText, BatteryContext(1.0));
+			}
+			TypeTo(GRun.MarkChars);
+			return 0.15f;
+		}));
+		AddMarkShot(S, Name + TEXT("_Plain"));
+		S.Add(Do(Name + TEXT(": measured"), [Name, bColours]()
+		{
+			const FUIShot* M = GMarkShots.Find(Name + TEXT("_Marked"));
+			const FUIShot* P = GMarkShots.Find(Name + TEXT("_Plain"));
+			if (!M || !P || M->Pixels.Num() != P->Pixels.Num() || M->Pixels.IsEmpty())
+			{
+				Check(false, Name + TEXT(": both shots taken, same size"));
+				return 0.f;
+			}
+			const bool bEngineer = GMarkChannel->GetCurrentVoice() == ETextVoice::Engineer;
+			CheckSameGlyphs(Name, *M, *P, GRun.MarkChars);
+			if (bColours)
+			{
+				TArray<FTextMarkSpan> Shown;
+				for (const FTextMarkSpan& Mark : GRun.MarkMarks)
+				{
+					if (Mark.Start < GRun.MarkChars)
+					{
+						FTextMarkSpan Part = Mark;
+						Part.Length = FMath::Min(Mark.Length, GRun.MarkChars - Mark.Start);
+						Shown.Add(Part);
+					}
+				}
+				Check(M->bRich && !P->bRich && Shown.Num() > 0, FString::Printf(TEXT("%s: the marked text drawn with its marks (%d marked words shown), the plain one without"), *Name, Shown.Num()));
+				CheckMarkedColours(Name, *M, *P, Shown, bEngineer);
+			}
+			return 0.f;
+		}));
+	}
+
+	static void AddMarks(TArray<FStep>& S)
+	{
+		S.Add(WaitIdle(TEXT("marks")));
+		S.Add(Do(TEXT("marks: fixture rows, the test's channel bound to the widget"), []()
+		{
+			GMarkShots.Reset();
+			AddFixtureRow(MarkHomeRow, ETextTrigger::Spend, 901, MarkHomeText);
+			AddFixtureRow(MarkTwoRow, ETextTrigger::Spend, 902, MarkTwoText);
+			AddFixtureRow(MarkEngineerRow, ETextTrigger::EntitySeen, 901, MarkEngineerText);
+			AddFixtureRow(MarkEngineerPlainRow, ETextTrigger::EntitySeen, 902, UTextMarksLibrary::Strip(MarkEngineerText));
+			GMarkChannel.Reset(NewObject<UTextChannelComponent>(GetTransientPackage()));
+			GMarkChannel->SetMessageTable(FixtureMessages());
+			GMarkHadChoice = UScanColorChoice::HasChosen(UScanColorChoice::Interactable);
+			GMarkSavedChoice = UScanColorChoice::GetHSV(UScanColorChoice::Interactable);
+			Note(FString::Printf(TEXT("marks: Interactable shows (%s)%s, Entity (%s)"), *UScanColorChoice::GetColor(UScanColorChoice::Interactable).ToString(),
+				GMarkHadChoice ? TEXT(", the player's choice") : TEXT(""), *UScanColorChoice::GetColor(UScanColorChoice::Entity).ToString()));
+			return 0.f;
+		}));
+
+		// The real channel, ticked: the typing takes the time of the same text without marks.
+		S.Add(Do(TEXT("marks: the marked row on the player's channel"), []()
+		{
+			GRun.SavedStarts = Starts();
+			Channel()->PushRow(FName(MarkHomeRow), BatteryContext(1.0));
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("marks: the marked row typed out on the player's channel"), []() { const UTextChannelComponent* C = Channel(); return C && C->IsTypedOut() && Starts() > GRun.SavedStarts; }, 20.f, []()
+		{
+			const UTextChannelComponent* C = Channel();
+			const UTextChannelWidget* Widget = FindWidget<UTextChannelWidget>(W());
+			GRun.MarkTypingSeconds = GRun.Text->LastTypingSeconds;
+			GRun.MarkText = C->GetCurrentText();
+			Check(Widget && Widget->IsShowingMarks() && Widget->GetShownText() == C->GetCurrentText() && !C->GetCurrentText().Contains(TEXT("{"))
+				&& C->GetCurrentMarks().Num() == 1 && GRun.Text->bAllPrefixes,
+				FString::Printf(TEXT("marks: the player's channel types \"%s\" (no mark typed, every visible text a prefix), its word \"%s\" marked, the widget drawing its marks"),
+					*C->GetCurrentText(), C->GetCurrentMarks().Num() == 1 ? *C->GetCurrentText().Mid(C->GetCurrentMarks()[0].Start, C->GetCurrentMarks()[0].Length) : TEXT("?")));
+			return 0.f;
+		}));
+		AddMarkShot(S, TEXT("Channel_Marked_Home"));
+		S.Add(WaitIdle(TEXT("marks: after the marked row")));
+		S.Add(Do(TEXT("marks: the same text without marks on the player's channel"), []()
+		{
+			GRun.SavedStarts = Starts();
+			Channel()->PushText(GRun.MarkText, BatteryContext(1.0));
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("marks: the plain text typed out"), []() { const UTextChannelComponent* C = Channel(); return C && C->IsTypedOut() && Starts() > GRun.SavedStarts; }, 20.f, []()
+		{
+			const double Plain = GRun.Text->LastTypingSeconds;
+			const double Tolerance = 2.0 * FMath::Max(1.0 / 60.0, FApp::GetDeltaTime()) + 0.01;
+			Check(GRun.MarkTypingSeconds > 0.0 && FMath::Abs(GRun.MarkTypingSeconds - Plain) <= Tolerance,
+				FString::Printf(TEXT("marks: the typing takes the time of the same text without marks: %.3f s with them, %.3f s without (%d characters, within %.3f s)"),
+					GRun.MarkTypingSeconds, Plain, GRun.MarkText.Len(), Tolerance));
+			return 0.f;
+		}));
+		S.Add(WaitIdle(TEXT("marks: the player's channel idle")));
+		S.Add(Do(TEXT("marks: the widget bound to the test's channel"), []() { BindWidgetTo(GMarkChannel.Get()); return 0.1f; }));
+
+		// Every tenth of the typing: no brace and no part of a mark shown, the glyphs those of the text without marks.
+		for (int32 Tenth = 1; Tenth <= 10; ++Tenth)
+		{
+			AddMarkPair(S, FString::Printf(TEXT("Typing_%02d"), Tenth * 10), MarkTwoRow, 1.0, [Tenth](int32 Len) { return FMath::RoundToInt32(Len * Tenth / 10.0); }, Tenth == 10);
+		}
+		// The home AI's row at each battery level at which it is shown, and the engineer's row.
+		for (const double Battery : { 1.0, 0.65, 0.35, 0.05 })
+		{
+			AddMarkPair(S, FString::Printf(TEXT("Home_Battery_%03d"), FMath::RoundToInt32(Battery * 100.0)), MarkHomeRow, Battery, [](int32) { return -1; }, true);
+		}
+		S.Add(Do(TEXT("marks: Silent"), []()
+		{
+			UTextChannelComponent* C = GMarkChannel.Get();
+			C->ClearAll();
+			C->PushRow(FName(MarkHomeRow), BatteryContext(0.02));
+			C->AdvanceSeconds(0.1f);
+			Check(!C->IsBusy() && !C->IsVisible() && C->GetCurrentMarks().IsEmpty(), TEXT("marks: at battery 0.02 (Silent) the marked row is dropped, nothing shown"));
+			return 0.f;
+		}));
+		S.Add(Do(TEXT("marks: the word whole at every level"), []()
+		{
+			bool bOk = true;
+			FString Lines;
+			for (const double Battery : { 1.0, 0.65, 0.35, 0.05 })
+			{
+				FString Plain;
+				TArray<FTextMarkSpan> Runs;
+				UTextMarksLibrary::Parse(Composed(MarkHomeRow, Battery), Plain, Runs);
+				bOk &= Runs.Num() == 1 && Plain.Mid(Runs[0].Start, Runs[0].Length) == TEXT("green") && Runs[0].Entry == UScanColorChoice::Interactable;
+				Lines += FString::Printf(TEXT(" %.2f: \"%s\";"), Battery, *Plain);
+			}
+			Check(bOk, FString::Printf(TEXT("marks: the marked word whole and marked at every level shown:%s"), *Lines));
+			return 0.f;
+		}));
+		AddMarkPair(S, TEXT("Engineer"), MarkEngineerRow, 0.35, [](int32) { return -1; }, true);
+		S.Add(Do(TEXT("marks: the engineer's bar"), []()
+		{
+			const FUIShot* M = GMarkShots.Find(TEXT("Engineer_Marked"));
+			GUIShot = M ? *M : FUIShot();
+			FColor Bar;
+			int32 Count = 0;
+			const bool bBar = MeasureBar(Bar, Count);
+			const FColor Want = OnScreen(UTheLastShiftSettings::GetTextColors().Engineer);
+			Check(bBar && Count >= 10 && Near(Bar, Want, 14), FString::Printf(TEXT("marks: the engineer's marked row keeps its bar in its colour ((%d, %d, %d) over %d pixels, want (%d, %d, %d))"),
+				Bar.R, Bar.G, Bar.B, Count, Want.R, Want.G, Want.B));
+			return 0.f;
+		}));
+		AddMarkPair(S, TEXT("TwoMarks"), MarkTwoRow, 1.0, [](int32) { return -1; }, true);
+
+		// The entry's colour changed for the session: the word follows the next time the row is said.
+		S.Add(Do(TEXT("marks: Interactable's colour changed for the session"), []()
+		{
+			FScanColorHSV Other;
+			Other.Hue = 50.f;
+			Other.Saturation = 1.f;
+			Other.Brightness = 1.f;
+			UScanColorChoice::SetHSV(UScanColorChoice::Interactable, Other);
+			Note(FString::Printf(TEXT("marks: Interactable now shows (%s)"), *UScanColorChoice::GetColor(UScanColorChoice::Interactable).ToString()));
+			return 0.f;
+		}));
+		AddMarkPair(S, TEXT("Home_ColourChanged"), MarkHomeRow, 1.0, [](int32) { return -1; }, true);
+		S.Add(Do(TEXT("marks: Interactable's colour put back"), []()
+		{
+			if (GMarkHadChoice)
+			{
+				UScanColorChoice::SetHSV(UScanColorChoice::Interactable, GMarkSavedChoice);
+			}
+			else
+			{
+				UScanColorChoice::ClearChoice(UScanColorChoice::Interactable);
+			}
+			Check(UScanColorChoice::HasChosen(UScanColorChoice::Interactable) == GMarkHadChoice, TEXT("marks: Interactable's colour as the run found it (in memory; nothing saved)"));
+			return 0.f;
+		}));
+
+		// The places that colour no word: the marks stripped, the word plain, no brace.
+		S.Add(Do(TEXT("marks: a scene, a travel label, the archive and the endings strip the marks"), []()
+		{
+			UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
+			const FString Want = UTextMarksLibrary::Strip(TEXT("Fixture line of a place that colours no word: {entity}red{/} is plain here, battery {battery}."));
+			const FString Marked = TEXT("Fixture line of a place that colours no word: {entity}red{/} is plain here, battery {battery}.");
+			const auto Plain = [](const FString& Text) { return !Text.IsEmpty() && !UTextMarksLibrary::HasMarks(Text) && Text.Contains(TEXT("red is plain here")); };
+			// A text scene (StdCore's): the home AI's line shortened, then stripped.
+			bool bScene = false;
+			FString SceneText;
+			if (UDataTable* Scenes = Settings->LoadScenesTable())
+			{
+				FSceneRow Row;
+				Row.Scene = TEXT("Ending");
+				Row.Order = 901;
+				Row.Voice = ESceneVoice::HomeAI;
+				Row.Text = FText::FromString(Marked);
+				Scenes->AddRow(TEXT("Ending_901"), Row);
+				if (const URunSceneSubsystem* Sub = W()->GetGameInstance()->GetSubsystem<URunSceneSubsystem>())
+				{
+					for (const FRunSceneLine& Line : Sub->BuildScene(TEXT("Ending"), Sub->MakeRunContext()))
+					{
+						if (Line.RowName == FName(TEXT("Ending_901")))
+						{
+							SceneText = Line.Text;
+							bScene = Plain(Line.Text);
+						}
+					}
+				}
+				Scenes->RemoveRow(TEXT("Ending_901"));
+			}
+			Check(bScene, FString::Printf(TEXT("marks: in a text scene (StdCore's) the word is plain, no mark shown: \"%s\""), *SceneText));
+			// A travel label (StdCore's travel screen): its reading time that of the text without marks.
+			bool bLabel = false;
+			FString LabelText;
+			if (UDataTable* Messages = FixtureMessages())
+			{
+				const TArray<FName> Rows = UTextChannelComponent::FindRows(Messages, ETextTrigger::AreaEntry, 2);
+				if (FAIMessageRow* Row = Rows.Num() > 0 ? Messages->FindRow<FAIMessageRow>(Rows[0], TEXT("Marks"), false) : nullptr)
+				{
+					const FText Saved = Row->Text;
+					Row->Text = FText::FromString(Marked);
+					FText Label;
+					float Reading = 0.f;
+					UHomeAIComponent::BuildTravelLabel(W(), 2, Label, Reading);
+					LabelText = Label.ToString();
+					bLabel = Plain(LabelText) && FMath::IsNearlyEqual(Reading, Channel()->GetHoldSecondsFor(LabelText.Len()), 0.01f);
+					Row->Text = Saved;
+				}
+			}
+			Check(bLabel, FString::Printf(TEXT("marks: as a travel label (StdCore's travel screen) the word is plain, no mark shown, the reading time the text's without marks: \"%s\""), *LabelText));
+			// The archive (StdCore's choice list) and a log's surface read the logs and the twin AI's parts the same way.
+			bool bArchive = false;
+			FString LogText, TwinText;
+			UDataTable* Logs = Settings->LoadLogsTable();
+			UDataTable* Twin = Settings->LoadTwinAITable();
+			FLogRow* Log = Logs ? Logs->FindRow<FLogRow>(TEXT("L_1"), TEXT("Marks"), false) : nullptr;
+			FTwinAIRow* Part = Twin ? Twin->FindRow<FTwinAIRow>(TEXT("T_1_1"), TEXT("Marks"), false) : nullptr;
+			if (Log && Part)
+			{
+				const FText SavedLog = Log->Text;
+				const FText SavedPart = Part->Text;
+				Log->Text = FText::FromString(Marked);
+				Part->Text = FText::FromString(Marked);
+				FArchiveItem LogItem;
+				LogItem.bLog = true;
+				LogItem.Number = Log->Order;
+				FArchiveItem TwinItem;
+				TwinItem.bLog = false;
+				TwinItem.Number = Part->Part;
+				LogText = UArchiveScreenWidget::GetItemText(LogItem).ToString();
+				TwinText = UArchiveScreenWidget::GetItemText(TwinItem).ToString();
+				bArchive = !UTextMarksLibrary::HasMarks(LogText) && LogText.Contains(TEXT("red is plain here")) && !UTextMarksLibrary::HasMarks(TwinText)
+					&& TwinText.Contains(TEXT("red is plain here"));
+				Log->Text = SavedLog;
+				Part->Text = SavedPart;
+			}
+			Check(bArchive, FString::Printf(TEXT("marks: in the archive (StdCore's screen) a log and a twin AI part are plain, no mark shown: \"%s\" | \"%s\""), *LogText, *TwinText));
+			// The ending's text and the loss screen.
+			bool bEnding = false;
+			FString EndingText;
+			if (UDataTable* Endings = Settings->LoadEndingsTable())
+			{
+				if (FEndingRow* Row = Endings->FindRow<FEndingRow>(TEXT("Loss"), TEXT("Marks"), false))
+				{
+					const FText Saved = Row->Text;
+					Row->Text = FText::FromString(Marked);
+					EndingText = Settings->GetEndingText(TEXT("Loss")).ToString();
+					bEnding = !UTextMarksLibrary::HasMarks(EndingText) && EndingText.Contains(TEXT("red is plain here"));
+					Row->Text = Saved;
+				}
+			}
+			Check(bEnding, FString::Printf(TEXT("marks: an ending's text and the loss screen (StdCore's) are plain, no mark shown: \"%s\""), *EndingText));
+			Note(Want);
+			return 0.f;
+		}));
+		S.Add(Do(TEXT("marks: the widget back on the player's channel, fixture rows removed"), []()
+		{
+			if (GMarkChannel)
+			{
+				GMarkChannel->ClearAll();
+			}
+			BindWidgetTo(Channel());
+			for (const TCHAR* Row : { MarkHomeRow, MarkTwoRow, MarkEngineerRow, MarkEngineerPlainRow })
+			{
+				FixtureMessages()->RemoveRow(FName(Row));
+			}
+			GMarkChannel.Reset();
+			return 0.2f;
+		}));
+	}
 
 	static void Build(TArray<FStep>& S)
 	{
@@ -1263,6 +1902,7 @@ namespace TextDebug
 		}));
 
 		AddEngineerVoice(S);
+		AddMarks(S);
 
 		// Criterion 12: travel labels; criterion 8 in act 2; criterion 10 in areas 2 to 4.
 		AddTravel(S, 1, 1.0, true, TEXT("Travel_Area1_to_Area2_Full"));
@@ -1436,7 +2076,7 @@ static FAutoConsoleCommandWithWorld GTlsTextStateCommand(
 
 static FAutoConsoleCommandWithWorldAndArgs GTlsTextChannelTestCommand(
 	TEXT("tls.TextChannelTest"),
-	TEXT("tls.TextChannelTest (fresh PIE in MainMenu; starts a new run and clears the save; reads neutral fixture tables, not Narrative/): area 1's AreaStart rows, a Stop during a message, a push while Stopped, the first banked energy once, the layout at a terminal, a payment and a refusal, a rewind and a graze in act 1, the same row at batteries 0.65/0.35/0.05/0.02, travel labels 1->2 (full), 2->3 (0.35) and 3->4 (0.02), a contact in act 2, the loss and the main menu; screenshots in Saved/Screenshots/Brief6."),
+	TEXT("tls.TextChannelTest (fresh PIE in MainMenu; starts a new run and clears the save; reads neutral fixture tables, not Narrative/): area 1's AreaStart rows, a Stop during a message, a push while Stopped, the first banked energy once, the layout at a terminal, a payment and a refusal, a rewind and a graze in act 1, the same row at batteries 0.65/0.35/0.05/0.02, travel labels 1->2 (full), 2->3 (0.35) and 3->4 (0.02), a contact in act 2, the loss and the main menu; in area 1 the marks of a colour named in a text (shots to Saved/Screenshots/Brief57); screenshots in Saved/Screenshots/Brief6."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* InWorld)
 	{
 		TArray<TextDebug::FStep> Steps;

@@ -5,6 +5,7 @@
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "Run/TheLastShiftSettings.h"
+#include "TextChannel/TextMarks.h"
 #include "TextChannel/TwinWriting.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TextChannelComponent)
@@ -19,6 +20,29 @@ namespace TextChannelImpl
 	static uint32 Key(ETextTrigger Trigger, int32 Act)
 	{
 		return (static_cast<uint32>(Trigger) << 16) | static_cast<uint32>(Act & 0xFFFF);
+	}
+
+	/**
+	 * A composed message without its marks, and its marked words in the characters of that text: a mark is not text, so it
+	 * is never typed, never counted in a length or a time, and never shown. A malformed mark is dropped with a warning.
+	 */
+	static FString Unmark(const FString& Text, TArray<FTextMarkSpan>& OutMarks, const UObject* Owner, FName RowName)
+	{
+		FString Plain;
+		if (!UTextMarksLibrary::Parse(Text, Plain, OutMarks))
+		{
+			UE_LOG(LogTextChannel, Warning, TEXT("%s: '%s' holds a malformed mark (%s); its words are shown plain."), *GetNameSafe(Owner), *RowName.ToString(),
+				*UTextMarksLibrary::Validate(Text));
+		}
+		return Plain;
+	}
+
+	static FString DescribeMarks(const FString& Plain, const TArray<FTextMarkSpan>& Marks)
+	{
+		return FString::JoinBy(Marks, TEXT(", "), [&Plain](const FTextMarkSpan& Mark)
+		{
+			return FString::Printf(TEXT("\"%s\" in %s"), *Plain.Mid(Mark.Start, Mark.Length), *Mark.Entry.ToString());
+		});
 	}
 }
 
@@ -336,7 +360,8 @@ void UTextChannelComponent::StartNext()
 		{
 			// The twin AI: never degraded, never discarded at Silent, typed at its own fixed speed.
 			const FTwinAIRow* TwinRow = TwinTable ? TwinTable->FindRow<FTwinAIRow>(Item.RowName, TEXT("TextChannel"), false) : nullptr;
-			const FString TwinText = TwinRow ? TwinRow->Text.ToString() : FString();
+			// The twin AI's text is drawn as barcodes: a mark in it is only stripped.
+			const FString TwinText = TwinRow ? UTextMarksLibrary::Strip(TwinRow->Text.ToString()) : FString();
 			if (TwinText.IsEmpty())
 			{
 				UE_LOG(LogTextChannel, Log, TEXT("%s: twin '%s' discarded: no text."), *GetNameSafe(GetOwner()), *Item.RowName.ToString());
@@ -346,6 +371,7 @@ void UTextChannelComponent::StartNext()
 			Current = MoveTemp(Item);
 			bHasCurrent = true;
 			CurrentLevel = ETextDegradation::Full;
+			CurrentMarks.Reset();
 			Typewriter.Start(TwinText, Settings->GetTwinCharsPerSecond());
 			TwinElapsed = 0.0;
 			TwinLag = Settings->GetTranslationLagChars();
@@ -383,11 +409,13 @@ void UTextChannelComponent::StartNext()
 			Current = MoveTemp(Item);
 			bHasCurrent = true;
 			CurrentLevel = ETextDegradation::Full;
-			Typewriter.Start(EngineerText, GetCharsPerSecond(1.0));
+			const FString EngineerPlain = TextChannelImpl::Unmark(EngineerText, CurrentMarks, GetOwner(), Current.RowName);
+			Typewriter.Start(EngineerPlain, GetCharsPerSecond(1.0));
 			Phase = EPhase::Typing;
 			PhaseLeft = 0.f;
-			UE_LOG(LogTextChannel, Log, TEXT("%s: engineer message '%s' started in full (battery %.3f, %.1f chars/s): \"%s\""), *GetNameSafe(GetOwner()),
-				*Current.RowName.ToString(), Current.Context.BatteryFraction, Typewriter.GetCharsPerSecond(), *EngineerText);
+			UE_LOG(LogTextChannel, Log, TEXT("%s: engineer message '%s' started in full (battery %.3f, %.1f chars/s): \"%s\"%s"), *GetNameSafe(GetOwner()),
+				*Current.RowName.ToString(), Current.Context.BatteryFraction, Typewriter.GetCharsPerSecond(), *EngineerPlain,
+				CurrentMarks.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", marked: %s"), *TextChannelImpl::DescribeMarks(EngineerPlain, CurrentMarks)));
 			OnMessageStarted.Broadcast(Current.RowName, CurrentLevel);
 			OnTypingStarted.Broadcast(Current.RowName, Current.Voice, false);
 			SetVisible(true);
@@ -422,11 +450,13 @@ void UTextChannelComponent::StartNext()
 		Current = MoveTemp(Item);
 		bHasCurrent = true;
 		CurrentLevel = Level;
-		Typewriter.Start(Text, GetCharsPerSecond(Current.Context.BatteryFraction));
+		const FString Plain = TextChannelImpl::Unmark(Text, CurrentMarks, GetOwner(), Current.RowName);
+		Typewriter.Start(Plain, GetCharsPerSecond(Current.Context.BatteryFraction));
 		Phase = EPhase::Typing;
 		PhaseLeft = 0.f;
-		UE_LOG(LogTextChannel, Log, TEXT("%s: message %s started at %s (battery %.3f, %.1f chars/s): \"%s\""), *GetNameSafe(GetOwner()), *What,
-			LexToString(Level), Current.Context.BatteryFraction, Typewriter.GetCharsPerSecond(), *Text);
+		UE_LOG(LogTextChannel, Log, TEXT("%s: message %s started at %s (battery %.3f, %.1f chars/s): \"%s\"%s"), *GetNameSafe(GetOwner()), *What,
+			LexToString(Level), Current.Context.BatteryFraction, Typewriter.GetCharsPerSecond(), *Plain,
+			CurrentMarks.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", marked: %s"), *TextChannelImpl::DescribeMarks(Plain, CurrentMarks)));
 		OnMessageStarted.Broadcast(Current.RowName, Level);
 		OnTypingStarted.Broadcast(Current.RowName, Current.Voice, false);
 		SetVisible(true);
@@ -441,6 +471,7 @@ void UTextChannelComponent::FinishCurrent()
 	const FName RowName = Current.RowName;
 	bHasCurrent = false;
 	Current = FQueued();
+	CurrentMarks.Reset();
 	Typewriter.Reset();
 	Phase = EPhase::Gap;
 	PhaseLeft = FMath::Clamp(GapSeconds, 0.f, 10.f);
@@ -528,6 +559,7 @@ void UTextChannelComponent::ClearAll()
 	Queue.Reset();
 	bHasCurrent = false;
 	Current = FQueued();
+	CurrentMarks.Reset();
 	Typewriter.Reset();
 	Phase = EPhase::Idle;
 	PhaseLeft = 0.f;
