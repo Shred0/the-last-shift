@@ -8,6 +8,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "Time/TimeStateSubsystem.h"
 #include "TimerManager.h"
@@ -362,7 +363,7 @@ void AResidue::GatherLidarPoints_Implementation(const FLidarScanContext& Context
 
 FLinearColor AResidue::GetResidueColor()
 {
-	return UTheLastShiftSettings::GetScanColors().Residue;
+	return UScanColorChoice::GetColor(UScanColorChoice::Residue);
 }
 
 FLidarSourceSettings AResidue::GetLidarSourceSettings_Implementation() const

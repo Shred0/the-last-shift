@@ -53,6 +53,7 @@
 #include "Residue/Residue.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TheLastShift.h"
 #include "Time/HomeStateSubsystem.h"
@@ -1869,7 +1870,7 @@ namespace WallDebug
 				Wall->GetStrands().Num(), Wall->GetThickness()));
 			// Brief 55: the walls' own source (UEntityWallSource), with the entity's colour and fade.
 			const FLidarSourceSettings WallSettings = E->GetSourceSettingsOf(true);
-			Check(E->GetWallSource() && WallSettings.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan) && WallSettings.FadeMode == ELidarFadeMode::UntilNextScan,
+			Check(E->GetWallSource() && WallSettings.Color.Equals(UScanColorChoice::GetShown().Scan) && WallSettings.FadeMode == ELidarFadeMode::UntilNextScan,
 				TEXT("6: not found, the walls' points take the scan's colour, shown by the latest scan only (the walls' source: UntilNextScan)"));
 			Check(WallSettings.TremorRadius == 0.f && WallSettings.PulseShare == 0.f,
 				FString::Printf(TEXT("55: not found, the walls' source asks for no motion (tremor %.2f cm, pulse %.2f)"), WallSettings.TremorRadius, WallSettings.PulseShare));
@@ -2033,7 +2034,7 @@ namespace WallDebug
 			StandAtSix(G.Mouth);
 			const FLidarSourceSettings WallSettings = E->GetSourceSettingsOf(true);
 			const FVector2f Pulse = AEntity::GetWallPulseNow();
-			Check(WallSettings.Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("6: found, the walls' points take the entity's own colour"));
+			Check(WallSettings.Color.Equals(UScanColorChoice::GetShown().Entity), TEXT("6: found, the walls' points take the entity's own colour"));
 			Check(WallSettings.TremorRadius == 0.f && FMath::IsNearlyEqual(WallSettings.PulseShare, Pulse.X) && FMath::IsNearlyEqual(WallSettings.PulseRate, Pulse.Y) && Pulse.X > 0.f,
 				FString::Printf(TEXT("55: found, the walls' source asks for their pulse (%.2f at %.2f a second) and no tremor (%.2f cm)"), WallSettings.PulseShare, WallSettings.PulseRate, WallSettings.TremorRadius));
 			Lidar()->Scan();

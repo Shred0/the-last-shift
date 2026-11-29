@@ -128,7 +128,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Residue")
 	bool IsInCollectRange(const APawn* Pawn) const;
 
-	/** Colour of the residue's points and of its collect cue: ScanColors.Residue of the project settings (its one owner). */
+	/** Colour of the residue's points and of its collect cue: the Residue entry of UScanColorChoice (its one owner: the player's choice over ScanColors.Residue). */
 	UFUNCTION(BlueprintPure, Category = "Residue")
 	static FLinearColor GetResidueColor();
 

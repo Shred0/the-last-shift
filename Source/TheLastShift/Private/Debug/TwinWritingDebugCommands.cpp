@@ -40,6 +40,7 @@
 #include "Run/RunSubsystem.h"
 #include "Run/TextChannelWidget.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TextChannel/TextChannelComponent.h"
 #include "TextChannel/TwinWriting.h"
@@ -1155,7 +1156,7 @@ namespace TwinWritingDebug
 				&& SameColor(Base.LogText, C.LogTranslation), TEXT("colors: every reader shows the ini colour of its voice"));
 			// Brief 21: the home AI's text is in home's tint, the hue of the scan's points, by decision (the channel is hidden
 			// while Stopped, so text and scans are never on screen together); the twin AI's and the logs' are not the scan colour.
-			const FLinearColor Scan = UTheLastShiftSettings::GetScanColors().Scan;
+			const FLinearColor Scan = UScanColorChoice::GetShown().Scan;
 			const float HueGap = FMath::Abs(FMath::Fmod(C.HomeAI.LinearRGBToHSV().R - Scan.LinearRGBToHSV().R + 540.f, 360.f) - 180.f);
 			Check(!SameColor(C.TwinAI, Scan) && !SameColor(C.LogTranslation, Scan) && HueGap <= 2.f,
 				FString::Printf(TEXT("colors: the twin AI's and the logs' are not the scan colour; the home AI's has its hue (%.1f degrees apart)"), HueGap));

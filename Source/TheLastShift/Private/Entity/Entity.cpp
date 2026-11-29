@@ -13,6 +13,7 @@
 #include "NavigationSystem.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "Time/TimeStateSubsystem.h"
 
@@ -1225,9 +1226,8 @@ FLidarSourceSettings AEntity::GetSourceSettingsOf(bool bWalls) const
 	// Brief 55: the one place where the marking is read for the entity's points: its colour and its motion, from the same scan.
 	const bool bMarked = IsFound();
 	FLidarSourceSettings Settings;
-	// The scan's colour until it is found, its own after (the two owners of ScanColors).
-	const FScanColors& Colors = UTheLastShiftSettings::GetScanColors();
-	Settings.Color = bMarked ? Colors.Entity : Colors.Scan;
+	// The scan's colour until it is found, its own after, as they show now (UScanColorChoice: the player's choice over ScanColors).
+	Settings.Color = UScanColorChoice::GetColor(bMarked ? UScanColorChoice::Entity : UScanColorChoice::Scan);
 	Settings.IntensityMultiplier = IntensityMultiplier;
 	// Shown by the latest scan only: full until the next scan starts, then gone, so there is one snapshot at most.
 	Settings.FadeMode = ELidarFadeMode::UntilNextScan;

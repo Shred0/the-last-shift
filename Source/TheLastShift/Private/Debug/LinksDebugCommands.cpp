@@ -37,6 +37,7 @@
 #include "Misc/Paths.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
@@ -2725,7 +2726,7 @@ namespace LinksDebug
 		}
 		const double ViewScale = ViewPixelScaleNow(Shot.Width);
 		const int32 Half = FMath::CeilToInt32(FMath::Max(6.0, RadiusCm / (ViewScale * Depth)));
-		const FScanColors Colors = UTheLastShiftSettings::GetScanColors();
+		const FScanColors Colors = UScanColorChoice::GetShown();
 		auto Chroma = [](const FLinearColor& C)
 		{
 			const float M = FMath::Max3(C.R, C.G, C.B);
@@ -2824,7 +2825,7 @@ namespace LinksDebug
 			return 0.f;
 		}));
 		auto ResidueAt = []() { return GInj.ResidueAt; };
-		auto ResidueColour = []() { return UTheLastShiftSettings::GetScanColors().Residue; };
+		auto ResidueColour = []() { return UScanColorChoice::GetShown().Residue; };
 		for (const double D : { 300.0, 1000.0, 3000.0 })
 		{
 			const FString Label = FString::Printf(TEXT("Inj_Residue_Scan%02.0fm_View%02.0fm"), D / 100.0, D / 100.0);
@@ -2918,7 +2919,7 @@ namespace LinksDebug
 			return 0.f;
 		}));
 		auto FigureCentre = []() { return GInj.Figure + FVector(0, 0, 90); };
-		auto EntityColour = []() { return UTheLastShiftSettings::GetScanColors().Entity; };
+		auto EntityColour = []() { return UScanColorChoice::GetShown().Entity; };
 		auto AddEntityScan = [&S](const FString& Label, double D)
 		{
 			S.Add(Do(Label + TEXT(": pose"), [D]()

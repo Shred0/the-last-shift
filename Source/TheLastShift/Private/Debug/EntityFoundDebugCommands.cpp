@@ -50,6 +50,7 @@
 #include "Run/RunSaveGame.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TextChannel/TextChannelComponent.h"
 #include "TextChannel/TextTokens.h"
@@ -894,7 +895,7 @@ namespace EntityFoundDebug
 			StopTime();
 			AEntity* E = FindEntity();
 			const FLidarSourceSettings Settings = ILidarPointSource::Execute_GetLidarSourceSettings(E);
-			Check(E->IsManifested() && Settings.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan, 1.e-4f),
+			Check(E->IsManifested() && Settings.Color.Equals(UScanColorChoice::GetShown().Scan, 1.e-4f),
 				FString::Printf(TEXT("%s: at the next Stop its points are still in the scan's colour %s"), *Label, *Settings.Color.ToString()));
 			ResumeTime();
 			return 2.5f;
@@ -981,7 +982,7 @@ namespace EntityFoundDebug
 			StopTime();
 			AEntity* E = FindEntity();
 			const FLidarSourceSettings Settings = ILidarPointSource::Execute_GetLidarSourceSettings(E);
-			Check(E->IsManifested() && Settings.Color.Equals(UTheLastShiftSettings::GetScanColors().Entity, 1.e-4f),
+			Check(E->IsManifested() && Settings.Color.Equals(UScanColorChoice::GetShown().Entity, 1.e-4f),
 				FString::Printf(TEXT("%s: from the next Stop its points are in its own colour %s"), *Label, *Settings.Color.ToString()));
 			ResumeTime();
 			return 0.5f;
@@ -1039,7 +1040,7 @@ namespace EntityFoundDebug
 			ResumeTime();
 			TS()->ResetCumulativeStoppedSeconds();
 			Note(FString::Printf(TEXT("%d residues taken out of the scans; colours: scan %s, entity %s; clear sighting: more than %.0f%% of the figure in %d scans in a row"),
-				GFound.MovedResidues.Num(), *UTheLastShiftSettings::GetScanColors().Scan.ToString(), *UTheLastShiftSettings::GetScanColors().Entity.ToString(),
+				GFound.MovedResidues.Num(), *UScanColorChoice::GetShown().Scan.ToString(), *UScanColorChoice::GetShown().Entity.ToString(),
 				E->ClearSightingShare * 100.f, E->ClearSightingScans));
 			GRun.Cleanup = []()
 			{
@@ -1384,7 +1385,7 @@ namespace EntityFoundDebug
 		{
 			const AEntity* E = FindEntity();
 			const FLidarSourceSettings Settings = ILidarPointSource::Execute_GetLidarSourceSettings(const_cast<AEntity*>(E));
-			Check(Settings.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan, 1.e-4f) && !Run()->IsEntityFound(),
+			Check(Settings.Color.Equals(UScanColorChoice::GetShown().Scan, 1.e-4f) && !Run()->IsEntityFound(),
 				FString::Printf(TEXT("sighting: for the rest of the Stop its points are in the scan's colour %s, not found yet"), *Settings.Color.ToString()));
 			GFound.NotFoundSettings = Settings;
 			GFound.NotFoundFigurePoints = E->GetLastGatheredFigurePoints();
@@ -1409,7 +1410,7 @@ namespace EntityFoundDebug
 			const FLidarSourceSettings Found = ILidarPointSource::Execute_GetLidarSourceSettings(E);
 			Run()->SetEntityFound(false, TEXT("tls.EntityFoundTest: compare"));
 			const FLidarSourceSettings& Not = GFound.NotFoundSettings;
-			Check(Found.Color.Equals(UTheLastShiftSettings::GetScanColors().Entity, 1.e-4f) && Found.IntensityMultiplier == Not.IntensityMultiplier && Found.FadeMode == Not.FadeMode
+			Check(Found.Color.Equals(UScanColorChoice::GetShown().Entity, 1.e-4f) && Found.IntensityMultiplier == Not.IntensityMultiplier && Found.FadeMode == Not.FadeMode
 				&& Found.VanishSeconds == Not.VanishSeconds && Found.HoldSeconds == Not.HoldSeconds && Found.bOccludeByCapture == Not.bOccludeByCapture
 				&& Found.OcclusionTolerance == Not.OcclusionTolerance && Found.bShowBehindGeometry == Not.bShowBehindGeometry,
 				TEXT("not found and found: the same intensity, fade, vanish, occlusion and behind-geometry settings; only the colour differs"));
@@ -1435,7 +1436,7 @@ namespace EntityFoundDebug
 		{
 			AEntity* E = FindEntity();
 			const FLidarSourceSettings Settings = ILidarPointSource::Execute_GetLidarSourceSettings(E);
-			Check(Settings.Color.Equals(UTheLastShiftSettings::GetScanColors().Entity, 1.e-4f), FString::Printf(TEXT("found: its points are in the entity's colour %s"), *Settings.Color.ToString()));
+			Check(Settings.Color.Equals(UScanColorChoice::GetShown().Entity, 1.e-4f), FString::Printf(TEXT("found: its points are in the entity's colour %s"), *Settings.Color.ToString()));
 			Check(E->GetLastGatheredFigurePoints() == GFound.NotFoundFigurePoints && Settings.IntensityMultiplier == GFound.NotFoundSettings.IntensityMultiplier,
 				FString::Printf(TEXT("found: the figure has the same points (%d, %d before) and intensity (%.2f)"), E->GetLastGatheredFigurePoints(), GFound.NotFoundFigurePoints, Settings.IntensityMultiplier));
 			Check(E->GetLastKeptCheckScan() != Lidar()->GetLastInjectionStats().ScanIndex, TEXT("found: once found, the game checks its points no more"));

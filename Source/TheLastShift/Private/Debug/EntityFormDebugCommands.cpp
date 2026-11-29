@@ -43,6 +43,7 @@
 #include "Residue/Residue.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TheLastShift.h"
 #include "Time/HomeStateSubsystem.h"
@@ -1092,7 +1093,7 @@ namespace EntityFormDebug
 			Run()->SetEntityFound(false, TEXT("tls.EntityFormCheck: colours"));
 			const AEntity* E = FindEntity();
 			const FLidarSourceSettings Settings = ILidarPointSource::Execute_GetLidarSourceSettings(const_cast<AEntity*>(E));
-			Check(Settings.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan) && Settings.FadeMode == ELidarFadeMode::UntilNextScan && Settings.bOccludeByCapture,
+			Check(Settings.Color.Equals(UScanColorChoice::GetShown().Scan) && Settings.FadeMode == ELidarFadeMode::UntilNextScan && Settings.bOccludeByCapture,
 				TEXT("criterion 3: not found, the figure's points in the scan's colour, shown until the next scan (UntilNextScan), hidden by what the capture cannot see"));
 			StandOn(G.Corridor.Player, E->GetFigureLocation() + FVector(0.f, 0.f, G.LookHeight));
 			Lidar()->Scan();
@@ -1109,7 +1110,7 @@ namespace EntityFormDebug
 			Run()->SetEntityFound(true, TEXT("tls.EntityFormCheck: colours"));
 			const AEntity* E = FindEntity();
 			const FLidarSourceSettings Settings = ILidarPointSource::Execute_GetLidarSourceSettings(const_cast<AEntity*>(E));
-			Check(Settings.Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("criterion 3: found, the figure's points in the entity's colour"));
+			Check(Settings.Color.Equals(UScanColorChoice::GetShown().Entity), TEXT("criterion 3: found, the figure's points in the entity's colour"));
 			Lidar()->Scan();
 			return 0.5f;
 		}));

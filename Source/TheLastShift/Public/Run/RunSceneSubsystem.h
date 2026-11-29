@@ -137,7 +137,9 @@ public:
 	/**
 	 * The colour legend's words (ULegendScreenWidget, and its entry in the pause menu), short UI labels, their one owner,
 	 * next to the endings': a row's label (Scan: "Structure", Residue: "Residue", Interactable: "Terminals and doors",
-	 * Entity: "Marked"), the page's title and its entry (Title: "Legend") and its back entry (Back: "Back"); empty for any other.
+	 * Entity: "Marked"), the page's title and its entry (Title: "Legend"), its back entry (Back: "Back"), its three sliders
+	 * (Hue: "Hue", Saturation: "Saturation", Brightness: "Brightness") and its entry that puts the game's colours back
+	 * (Reset: "Reset"); empty for any other.
 	 */
 	static FText GetLegendLabel(FName Row);
 

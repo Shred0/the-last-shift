@@ -1,5 +1,6 @@
 // Logic that needs no world: the volume formula, volume clamping, the video options (defaults, choices, clamping,
-// hidden rows, a settings file saved before they existed), the styles built by the UI theme, the radial progress, the barcode text,
+// hidden rows, a settings file saved before they existed), the project's named values (stored, cleared, written and read
+// back, kept by ResetToDefaults), the styles built by the UI theme, the radial progress, the barcode text,
 // the key prompt without a player, the order of the Controls tab rows, the wrapping of the covered screen's label, the
 // covered screen's progress bar and marker (switched off, shape, progress, marker over simulated ticks).
 
@@ -31,6 +32,15 @@
 namespace StdUnitTests
 {
 	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
+
+	/** A test object starts with no project value: a new object copies the class default's, which are the player's. */
+	inline void ClearProjectValues(UStdUserSettings& User)
+	{
+		for (const FString& Name : User.GetProjectValueNames())
+		{
+			User.ClearProjectValue(Name);
+		}
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStdVolumesTest, "StdCore.Settings.Volumes", StdUnitTests::Flags)
@@ -170,8 +180,10 @@ bool FStdVideoOldFileTest::RunTest(const FString& Parameters)
 	User->ResetToDefaults();
 	User->SetFrameRateLimit(240);
 	User->SetAntiAliasingMethod(2);
-	// As a fresh process: everything at its default, then the file.
+	// As a fresh process: everything at its default, then the file. A new object copies the player's own project values
+	// (the class default): none, as a fresh process holds before it reads a file.
 	User->ResetToDefaults();
+	StdUnitTests::ClearProjectValues(*User);
 	User->LoadConfig(nullptr, *Path);
 	GConfig->UnloadFile(Path);
 	IFileManager::Get().Delete(*Path);
@@ -184,6 +196,64 @@ bool FStdVideoOldFileTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Old file: limited by default"), User->IsFrameRateUnlimited());
 	TestEqual(TEXT("Old file: the project's anti-aliasing"), User->GetAntiAliasingMethod(), UStdUserSettings::GetProjectAntiAliasingMethod());
 	TestFalse(TEXT("Old file: V-Sync off"), User->IsVSyncEnabled());
+	TestEqual(TEXT("Old file: no project value chosen"), User->GetProjectValueNames().Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStdProjectValuesTest, "StdCore.Settings.ProjectValues", StdUnitTests::Flags)
+
+bool FStdProjectValuesTest::RunTest(const FString& Parameters)
+{
+	UStdUserSettings* User = NewObject<UStdUserSettings>(GetTransientPackage());
+	StdUnitTests::ClearProjectValues(*User);
+	FString Value;
+	TestFalse(TEXT("A name never set is not chosen"), User->HasProjectValue(TEXT("Alpha")));
+	TestFalse(TEXT("Reading a name never set gives nothing"), User->GetProjectValue(TEXT("Alpha"), Value));
+	TestTrue(TEXT("...and an empty value"), Value.IsEmpty());
+	TestFalse(TEXT("An empty name is refused"), User->SetProjectValue(FString(), TEXT("x")));
+	TestEqual(TEXT("Nothing stored by the refusal"), User->GetProjectValueNames().Num(), 0);
+
+	TestTrue(TEXT("A value is stored"), User->SetProjectValue(TEXT("Alpha"), TEXT("1 2 3")));
+	TestTrue(TEXT("Another name"), User->SetProjectValue(TEXT("Beta.Two"), TEXT("text, with \"quotes\" and commas")));
+	TestTrue(TEXT("Stored: chosen"), User->HasProjectValue(TEXT("Alpha")) && User->GetProjectValue(TEXT("Alpha"), Value) && Value == TEXT("1 2 3"));
+	TestTrue(TEXT("A value replaced"), User->SetProjectValue(TEXT("Alpha"), TEXT("4 5 6")) && User->GetProjectValue(TEXT("Alpha"), Value) && Value == TEXT("4 5 6"));
+	TestEqual(TEXT("The names, sorted"), FString::Join(User->GetProjectValueNames(), TEXT(",")), FString(TEXT("Alpha,Beta.Two")));
+
+	// The class default (the player's own settings) is not touched by a test object.
+	TestFalse(TEXT("The player's settings hold none of the test's names"), UStdUserSettings::Get()->HasProjectValue(TEXT("Alpha")) || UStdUserSettings::Get()->HasProjectValue(TEXT("Beta.Two")));
+
+	// The values survive ResetToDefaults (volumes and video options only).
+	User->SetMasterVolume(0.3f);
+	User->ResetToDefaults();
+	TestTrue(TEXT("ResetToDefaults leaves the project's values"), User->HasProjectValue(TEXT("Alpha")) && User->HasProjectValue(TEXT("Beta.Two")));
+
+	// A settings file holding the values as the config writes them (the property's text), read back by a fresh object, as a
+	// new process would. No SaveConfig here: it would reach the class default, the player's own settings.
+	const FProperty* Property = UStdUserSettings::StaticClass()->FindPropertyByName(TEXT("ProjectValues"));
+	FString Exported;
+	if (Property)
+	{
+		Property->ExportText_InContainer(0, Exported, User, User, nullptr, PPF_None);
+	}
+	TestTrue(TEXT("The values as the config's text"), Exported.Contains(TEXT("Alpha")) && Exported.Contains(TEXT("Beta.Two")));
+	const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("StdCoreProjectValues.ini")));
+	const FString Text = FString(TEXT("[/Script/StdCore.StdUserSettings]\r\nMasterVolume=0.400000\r\nProjectValues=")) + Exported + TEXT("\r\n");
+	TestTrue(TEXT("The file is written"), FFileHelper::SaveStringToFile(Text, *Path));
+
+	UStdUserSettings* Loaded = NewObject<UStdUserSettings>(GetTransientPackage());
+	Loaded->ResetToDefaults();
+	StdUnitTests::ClearProjectValues(*Loaded);
+	Loaded->LoadConfig(nullptr, *Path);
+	GConfig->UnloadFile(Path);
+	TestEqual(TEXT("Read back: the volume beside them"), Loaded->GetMasterVolume(), 0.4f);
+	TestTrue(TEXT("Read back: Alpha"), Loaded->GetProjectValue(TEXT("Alpha"), Value) && Value == TEXT("4 5 6"));
+	TestTrue(TEXT("Read back: Beta.Two, quotes and commas kept"), Loaded->GetProjectValue(TEXT("Beta.Two"), Value) && Value == TEXT("text, with \"quotes\" and commas"));
+	TestEqual(TEXT("Read back: two names"), Loaded->GetProjectValueNames().Num(), 2);
+
+	TestTrue(TEXT("Cleared"), Loaded->ClearProjectValue(TEXT("Alpha")));
+	TestFalse(TEXT("Cleared: not chosen again"), Loaded->HasProjectValue(TEXT("Alpha")));
+	TestFalse(TEXT("Clearing a name not chosen"), Loaded->ClearProjectValue(TEXT("Alpha")));
+	IFileManager::Get().Delete(*Path);
 	return true;
 }
 

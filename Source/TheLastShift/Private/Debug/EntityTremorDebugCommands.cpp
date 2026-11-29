@@ -44,6 +44,7 @@
 #include "Residue/Residue.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
@@ -995,7 +996,7 @@ namespace EntityTremorDebug
 			const AEntity* E = FindEntity();
 			const FLidarSourceSettings Figure = E->GetSourceSettingsOf(false);
 			const FLidarSourceSettings Walls = E->GetSourceSettingsOf(true);
-			Check(!E->IsFound() && Figure.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan) && Figure.TremorRadius == 0.f && Figure.PulseShare == 0.f && Walls.TremorRadius == 0.f && Walls.PulseShare == 0.f,
+			Check(!E->IsFound() && Figure.Color.Equals(UScanColorChoice::GetShown().Scan) && Figure.TremorRadius == 0.f && Figure.PulseShare == 0.f && Walls.TremorRadius == 0.f && Walls.PulseShare == 0.f,
 				FString::Printf(TEXT("1: not marked, in the scan's colour, the figure's and the walls' sources ask for no motion (figure %.2f cm, %.2f; walls %.2f cm, %.2f) with the settings' values on"),
 					Figure.TremorRadius, Figure.PulseShare, Walls.TremorRadius, Walls.PulseShare));
 			Check(GF.Frames >= 100 && GF.ChangedFromFirst == 0 && QMedian == 0 && GF.OutsideOver3 == 0,
@@ -1039,7 +1040,7 @@ namespace EntityTremorDebug
 			G.FarthestConfig = GF.FarthestFromOwn;
 			G.QuarterConfig = QMedian;
 			G.RangeConfig = RMedian;
-			Check(E->IsFound() && E->GetSourceSettingsOf(false).Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("2: marked, the first scan of the next Stop shows it in the entity's own colour"));
+			Check(E->IsFound() && E->GetSourceSettingsOf(false).Color.Equals(UScanColorChoice::GetShown().Entity), TEXT("2: marked, the first scan of the next Stop shows it in the entity's own colour"));
 			Check(QPairs > 0 && QMin > 0, FString::Printf(TEXT("2: it trembles: between frames a quarter of a second apart pixels change inside the figure's rectangle (median %d, least %d, %d pairs)"), QMedian, QMin, QPairs));
 			Check(GF.FarthestFromOwn <= GF.MarginPx, FString::Printf(TEXT("2: slightly: no pixel outside the wall's rectangle changes farther from the rectangle of its own places than the radius seen from there plus a point's size (%.1f px, at most %.1f)"),
 				GF.FarthestFromOwn, GF.MarginPx));

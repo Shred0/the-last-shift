@@ -177,9 +177,11 @@ struct THELASTSHIFT_API FEntityForms
 };
 
 /**
- * Every colour a scan can show, in one place. A scan's own points, the scan-ready cue, residues, the entity and the
- * interactables (terminals, doors) read their colour from here when they draw; nothing copies it. The values live in
- * Config/DefaultGame.ini; the C++ defaults are only a neutral fallback for a missing ini entry.
+ * Every colour a scan can show, the game's own, in one place. The scan-ready cue reads its colour from here; the scan's
+ * points, the residues, the entity and the interactables (terminals, doors) show the player's choice of the legend's page
+ * when there is one and these when there is none: UScanColorChoice answers for them, and everything that shows them asks it.
+ * Nothing copies a colour. The values live in Config/DefaultGame.ini; the C++ defaults are only a neutral fallback for a
+ * missing ini entry.
  */
 USTRUCT(BlueprintType)
 struct THELASTSHIFT_API FScanColors
@@ -1313,6 +1315,15 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability", meta = (ClampMin = "0.0", ClampMax = "20.0"))
 	float LampGlowLevel = 1.f;
 
+	/**
+	 * The legend's floor: the least brightness (the V of the colour as shown, 0 to 1) the player can give a scan colour on
+	 * the legend's page, so that no colour of a scan can be made black. Hue and saturation are free. Read by
+	 * UScanColorChoice, the one owner of the colours a scan shows, for the page's brightness slider and for every chosen
+	 * colour it gives.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float LegendMinBrightness = 0.35f;
+
 	/** Brief 26: the first payment at the twin AI's terminal, which wakes it and plays part 1. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Energy", meta = (ClampMin = "0", ClampMax = "99"))
 	int32 TwinAIWakeCost = 2;
@@ -1760,6 +1771,9 @@ public:
 
 	/** LampGlowLevel, clamped. */
 	static float GetLampGlowLevel() { return FMath::Clamp(Get()->LampGlowLevel, 0.f, 20.f); }
+
+	/** LegendMinBrightness, clamped to [0, 1]. */
+	static float GetLegendMinBrightness() { return FMath::Clamp(Get()->LegendMinBrightness, 0.f, 1.f); }
 
 	/** TwinAIWakeCost and TwinAIPartCost, clamped. */
 	static int32 GetTwinAIWakeCost() { return FMath::Clamp(Get()->TwinAIWakeCost, 0, 99); }

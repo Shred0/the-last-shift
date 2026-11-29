@@ -114,6 +114,45 @@ void UStdUserSettings::ResetToDefaults()
 	VSync = -1;
 }
 
+bool UStdUserSettings::HasProjectValue(const FString& Name) const
+{
+	return ProjectValues.Contains(Name);
+}
+
+bool UStdUserSettings::GetProjectValue(const FString& Name, FString& OutValue) const
+{
+	if (const FString* Found = ProjectValues.Find(Name))
+	{
+		OutValue = *Found;
+		return true;
+	}
+	OutValue.Reset();
+	return false;
+}
+
+bool UStdUserSettings::SetProjectValue(const FString& Name, const FString& Value)
+{
+	if (Name.IsEmpty())
+	{
+		return false;
+	}
+	ProjectValues.Add(Name, Value);
+	return true;
+}
+
+bool UStdUserSettings::ClearProjectValue(const FString& Name)
+{
+	return ProjectValues.Remove(Name) > 0;
+}
+
+TArray<FString> UStdUserSettings::GetProjectValueNames() const
+{
+	TArray<FString> Names;
+	ProjectValues.GetKeys(Names);
+	Names.Sort();
+	return Names;
+}
+
 void UStdUserSettings::Save()
 {
 	SaveConfig();

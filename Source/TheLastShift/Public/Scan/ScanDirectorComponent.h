@@ -269,12 +269,21 @@ private:
 	void HandleBeatTimer();
 
 	/**
-	 * Pushes the scan colour (ScanColors.Scan of the project settings, its one owner) to the lidar, turns its colour
-	 * channels on and gives ScanColors.Interactable to channel InteractableScanChannel (the stencil value of terminals
-	 * and doors), then the occlusion values (ApplyScanOcclusion), the line values (ApplyScanLinks) and the memory values
-	 * (ApplyScanMemory).
+	 * Pushes the scan colour (the Scan entry of UScanColorChoice, the one owner of the colours a scan shows: the player's
+	 * choice over ScanColors) to the lidar, turns its colour channels on and gives the Interactable entry's colour to
+	 * channel InteractableScanChannel (the stencil value of terminals and doors), then the occlusion values
+	 * (ApplyScanOcclusion), the line values (ApplyScanLinks) and the memory values (ApplyScanMemory).
 	 */
 	void ApplyScanColor();
+
+	/**
+	 * A choice of the legend changed (UScanColorChoice::OnChanged): the two colours pushed again at once, to the lidar's
+	 * alive scans too (their captured points and their interactables' channel). Injected points keep the colour they
+	 * were uploaded with until the next scan.
+	 */
+	void HandleScanColorsChanged();
+
+	FDelegateHandle ScanColorsChangedHandle;
 
 	/** Issues the scan and restarts the cooldown from ScanTime. */
 	void IssueScan(double ScanTime, bool bAutomatic);

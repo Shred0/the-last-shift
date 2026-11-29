@@ -12,6 +12,7 @@
 #include "LidarScanComponent.h"
 #include "Residue/Residue.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
 #include "TimerManager.h"
@@ -58,6 +59,7 @@ void UScanDirectorComponent::BeginPlay()
 	ApplyScanColor();
 	// Channels were just switched on: idle scan slots get their channel targets now, not at their first scan.
 	LidarScan->ApplyLiveSettings();
+	ScanColorsChangedHandle = UScanColorChoice::OnChanged().AddUObject(this, &UScanDirectorComponent::HandleScanColorsChanged);
 
 	TimeState = GetWorld() ? GetWorld()->GetSubsystem<UTimeStateSubsystem>() : nullptr;
 	if (!TimeState)
@@ -223,6 +225,8 @@ bool UScanDirectorComponent::ForceExit(EStopExitReason Reason)
 void UScanDirectorComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	OnDirectorEndingPlay.Broadcast(this);
+	UScanColorChoice::OnChanged().Remove(ScanColorsChangedHandle);
+	ScanColorsChangedHandle.Reset();
 
 	if (UWorld* World = GetWorld())
 	{
@@ -450,19 +454,32 @@ void UScanDirectorComponent::ApplyScanColor()
 {
 	if (LidarScan)
 	{
-		const FScanColors& Colors = UTheLastShiftSettings::GetScanColors();
-		LidarScan->PointColor = Colors.Scan;
+		// The colours a scan shows now: the player's choice over ScanColors (UScanColorChoice, their one owner).
+		LidarScan->PointColor = UScanColorChoice::GetColor(UScanColorChoice::Scan);
 #if !UE_BUILD_SHIPPING
 		LidarScan->bUseChannels = !bChannelsOffForTest;
 #else
 		LidarScan->bUseChannels = true;
 #endif
-		LidarScan->SetChannel(UTheLastShiftSettings::GetInteractableScanChannel(), Colors.Interactable, 1.f);
+		LidarScan->SetChannel(UTheLastShiftSettings::GetInteractableScanChannel(), UScanColorChoice::GetColor(UScanColorChoice::Interactable), 1.f);
 	}
 	ApplyScanOcclusion();
 	ApplyScanLinks();
 	ApplyScanMemory();
 	ApplyScanReveal();
+}
+
+void UScanDirectorComponent::HandleScanColorsChanged()
+{
+	if (!LidarScan)
+	{
+		return;
+	}
+	// SetChannel pushes the channel's colour to the alive scans itself; the point colour reaches them through the live
+	// settings. Both reach the points at the system's next update (behind the pause menu: when it closes).
+	LidarScan->PointColor = UScanColorChoice::GetColor(UScanColorChoice::Scan);
+	LidarScan->SetChannel(UTheLastShiftSettings::GetInteractableScanChannel(), UScanColorChoice::GetColor(UScanColorChoice::Interactable), 1.f);
+	LidarScan->ApplyLiveSettings();
 }
 
 float UScanDirectorComponent::GetRevealRange() const

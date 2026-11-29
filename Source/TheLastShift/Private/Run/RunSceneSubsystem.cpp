@@ -257,6 +257,23 @@ FText URunSceneSubsystem::GetLegendLabel(FName Row)
 	{
 		return NSLOCTEXT("TheLastShift", "LegendBack", "Back");
 	}
+	// The page's sliders and its entry that puts the game's colours back.
+	if (Row == TEXT("Hue"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendHue", "Hue");
+	}
+	if (Row == TEXT("Saturation"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendSaturation", "Saturation");
+	}
+	if (Row == TEXT("Brightness"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendBrightness", "Brightness");
+	}
+	if (Row == TEXT("Reset"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendReset", "Reset");
+	}
 	return FText::GetEmpty();
 }
 

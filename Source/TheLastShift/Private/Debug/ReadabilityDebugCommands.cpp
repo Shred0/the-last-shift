@@ -40,6 +40,7 @@
 #include "Residue/Residue.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanColorChoice.h"
 #include "Scan/ScanCueWidget.h"
 #include "Scan/ScanDirectorComponent.h"
 #include "TextureResource.h"
@@ -944,7 +945,7 @@ namespace ReadabilityDebug
 		S.Add(Do(TEXT("colors: the ini values"), []()
 		{
 			ResumeTime();
-			const FScanColors& C = UTheLastShiftSettings::GetScanColors();
+			const FScanColors& C = UScanColorChoice::GetShown();
 			GSavedColors = C;
 			Note(FString::Printf(TEXT("colors: scan %s, ready cue %s, residue %s, entity %s, interactable %s"), *C.Scan.ToString(), *C.ReadyCue.ToString(),
 				*C.Residue.ToString(), *C.Entity.ToString(), *C.Interactable.ToString()));
@@ -972,7 +973,7 @@ namespace ReadabilityDebug
 		S.Add(WaitFor(TEXT("colors: scan cue ready"), []() { const UScanDirectorComponent* D = Director(); return D && D->IsScanReady(); }, 6.f, []() { return 0.1f; }));
 		S.Add(Do(TEXT("colors: check every reader"), []()
 		{
-			const FScanColors& C = UTheLastShiftSettings::GetScanColors();
+			const FScanColors& C = UScanColorChoice::GetShown();
 			const ULidarScanComponent* L = Lidar();
 			Check(L && SameColor(L->PointColor, C.Scan), FString::Printf(TEXT("colors: the lidar draws captured points in the new scan colour (%s)"), L ? *L->PointColor.ToString() : TEXT("-")));
 

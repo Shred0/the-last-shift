@@ -463,8 +463,8 @@ public:
 
 	// --- Render ---
 
-	// Colour of every entity point: ScanColors.Scan until the entity is found (URunSubsystem::IsEntityFound), then
-	// ScanColors.Entity, both of the project settings (UTheLastShiftSettings), their one owner.
+	// Colour of every entity point: the Scan entry until the entity is found (URunSubsystem::IsEntityFound), then the
+	// Entity entry, both as UScanColorChoice gives them (their one owner: the player's choice over ScanColors).
 
 	/** Brightness of entity points relative to captured points. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Entity|Render", meta = (ClampMin = "0.0", ClampMax = "16.0"))
