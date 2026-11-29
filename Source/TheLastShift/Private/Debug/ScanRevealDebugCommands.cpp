@@ -743,7 +743,8 @@ namespace ScanRevealDebug
 	 * Every shot pixel's distance from the scan's origin, read from the scan's own capture (the newest alive scan's depth): the
 	 * camera stands at the capture's pose, so a pixel's ray falls in one capture texel, and a point drawn there comes from
 	 * that texel or a neighbour (its sample is jittered within its texel, its sprite is a few pixels). Dist: the pixel's own
-	 * texel; DMin and DMax: the nearest and farthest of the 3 x 3 texels round it that hold a sample. Also the injected
+	 * texel; DMin and DMax: the nearest and farthest of the 5 x 5 texels round it that hold a sample (Brief 55: 3 x 3 before;
+	 * at 40 m a second a frame's travel is 33 cm, and a point's sprite at a depth edge reaches past the next texel). Also the injected
 	 * points' rectangles and their distances.
 	 */
 	static bool BuildDepth()
@@ -821,9 +822,9 @@ namespace ScanRevealDebug
 					G.Dist[I] = TexelDist[TY * CW + TX];
 				}
 				float Mn = NoSurface, Mx = 0.f;
-				for (int32 DY = -1; DY <= 1; ++DY)
+				for (int32 DY = -2; DY <= 2; ++DY)
 				{
-					for (int32 DX = -1; DX <= 1; ++DX)
+					for (int32 DX = -2; DX <= 2; ++DX)
 					{
 						const int32 QX = TX + DX, QY = TY + DY;
 						if (QX < 0 || QX >= CW || QY < 0 || QY >= CH)
@@ -1296,6 +1297,12 @@ namespace ScanRevealDebug
 			{
 				L->SetReveal(Speed, Max);
 			}
+			// Brief 55: a WholeAt below 0 is that many seconds past the farthest point's time at the case's speed (a wave of
+			// 6.25 s draws the corridor's farthest point at 2.08 s: a fixed 0.6 s no longer shows the whole scan).
+			if (WholeAt < 0.f)
+			{
+				G.Case.WholeAt = (G.Case.Speed > 0.f ? G.FarthestCm / G.Case.Speed : 0.f) - WholeAt;
+			}
 			L->ClearScans(0.f);
 			L->Scan();
 			G.Case.Scan = L->GetScanCount() - 1;
@@ -1393,11 +1400,14 @@ namespace ScanRevealDebug
 		TArray<TPair<float, bool>> Pixels;
 		for (int32 I = 0; I < G.Dist.Num(); ++I)
 		{
-			if (G.Dist[I] >= NoSurface || InMask(I % G.Width, I / G.Width) || MaxChannel(Whole.Px[I]) <= 3)
+			if (G.DMax[I] >= NoSurface || InMask(I % G.Width, I / G.Width) || MaxChannel(Whole.Px[I]) <= 3)
 			{
 				continue;
 			}
-			Pixels.Emplace(G.Dist[I], MaxChannel(Shot.Px[I]) > 3);
+			// Brief 55: by the farthest of its 5 x 5 texels (before: its own texel). At a depth edge the sprite drawn on a pixel can
+			// be a farther point's: at 555 m a second it was drawn in the same frame, at 40 m a second up to seconds later. A
+			// pixel is past the front only when every point that may draw it is.
+			Pixels.Emplace(G.DMax[I], MaxChannel(Shot.Px[I]) > 3);
 		}
 		Pixels.Sort([](const TPair<float, bool>& A, const TPair<float, bool>& B) { return A.Key < B.Key; });
 		constexpr int32 Group = 50;
@@ -1678,9 +1688,10 @@ namespace ScanRevealDebug
 			UScanDirectorComponent::SetRevealOffForTests(nullptr, false);
 			Director()->ApplyScanReveal();
 			const float Range = GameRange();
-			Check(FMath::IsNearlyEqual(R.Seconds, 0.45f) && Range > 0.f && FMath::IsNearlyEqual(Range, FMath::Max(L->MaxRange, 1.f))
-				&& FMath::IsNearlyEqual(L->RevealSpeed, Range / 0.45f, 1.f) && FMath::IsNearlyEqual(L->RevealMaxSeconds, 0.45f),
-				FString::Printf(TEXT("the settings' value: %s (the front at the scanner's limit in 0.45 s); the range the lidar's MaxRange, %.0f cm; the director pushes %.0f cm/s (%.1f m a second) and at the latest %.2f s"),
+			// Brief 55: 6.25 s over the lidar's 250 m, 40 m a second (before: 0.45 s, 555.6 m a second).
+			Check(FMath::IsNearlyEqual(R.Seconds, 6.25f) && Range > 0.f && FMath::IsNearlyEqual(Range, FMath::Max(L->MaxRange, 1.f))
+				&& FMath::IsNearlyEqual(L->RevealSpeed, Range / 6.25f, 1.f) && FMath::IsNearlyEqual(L->RevealMaxSeconds, 6.25f) && FMath::IsNearlyEqual(L->RevealSpeed, 4000.f, 1.f),
+				FString::Printf(TEXT("the settings' value: %s (the front at the scanner's limit in 6.25 s, 40 m a second); the range the lidar's MaxRange, %.0f cm; the director pushes %.0f cm/s (%.1f m a second) and at the latest %.2f s"),
 					*IniLine(R), Range, L->RevealSpeed, L->RevealSpeed / 100.f, L->RevealMaxSeconds));
 			Check(FindCorridor(2000.f), TEXT("a corridor straight and in sight for 20 m, the figure 8 m and a residue 2.6 m down it"));
 			G.bRoom = FindRoom();
@@ -1871,7 +1882,7 @@ namespace ScanRevealDebug
 		{
 			const float Share = Shares[K];
 			const FString Label = FString::Printf(TEXT("1 front, %s"), ShareNames[K]);
-			AddCase(S, Label, -1.f, 0.f, {}, 0.6f, true, []()
+			AddCase(S, Label, -1.f, 0.f, {}, -0.6f, true, []()
 			{
 				LinesOn(false);
 				Deterministic(false);
@@ -1896,7 +1907,7 @@ namespace ScanRevealDebug
 				return 0.f;
 			}));
 		}
-		AddCase(S, TEXT("1 done in time"), -1.f, 0.f, {}, 0.6f, false, []()
+		AddCase(S, TEXT("1 done in time"), -1.f, 0.f, {}, -0.6f, false, []()
 		{
 			LinesOn(false);
 			Deterministic(false);
@@ -1920,7 +1931,7 @@ namespace ScanRevealDebug
 			return 0.f;
 		}));
 		// The block's shot: the front midway between 18 m and the farthest point.
-		AddCase(S, TEXT("1 block"), -1.f, 0.f, {}, 0.6f, false, []()
+		AddCase(S, TEXT("1 block"), -1.f, 0.f, {}, -0.6f, false, []()
 		{
 			LinesOn(false);
 			Deterministic(false);
@@ -2098,11 +2109,12 @@ namespace ScanRevealDebug
 		for (int32 K = 0; K < 3; ++K)
 		{
 			const FString Label = FString::Printf(TEXT("1 time doubled, shot %d"), K);
-			AddCase(S, Label, -1.f, 0.f, {}, 1.2f, false, []()
+			AddCase(S, Label, -1.f, 0.f, {}, -0.75f, false, []()
 			{
 				LinesOn(false);
 				Deterministic(false);
-				GetMutableDefault<UTheLastShiftSettings>()->ScanReveal.Seconds = 0.9f;
+				// Brief 55: twice the settings' time (before: 0.9 s, twice 0.45 s).
+				GetMutableDefault<UTheLastShiftSettings>()->ScanReveal.Seconds = 2.f * G.SavedSeconds;
 			}, [K]()
 			{
 				return TArray<float>{ G.GameShots.IsValidIndex(K) ? static_cast<float>(G.GameShots[K].Shot.Clock) : 0.03f };
@@ -2123,37 +2135,37 @@ namespace ScanRevealDebug
 		}
 		S.Add(Do(TEXT("1 time doubled: judge"), []()
 		{
+			// Brief 55: each shot's measured interval (from the farthest lit pixel to the first mostly dark group, by the farthest
+			// of each pixel's 5 x 5 texels) holds half the game's speed x its clock less its spawn frame, within a frame's travel
+			// and 25 cm: the game's own check at half the speed. Before: against half the game shots' measured fronts, which at
+			// 40 m a second snap to the edges of the geometry's gaps.
 			FString Pairs;
 			int32 Compared = 0;
-			float Worst = 0.f;
+			bool bWithin = true;
 			bool bHalfSpeed = G.DoubledShots.Num() == 3;
 			for (const FCheck::FGameShot& A : G.DoubledShots)
 			{
-				bHalfSpeed &= FMath::IsNearlyEqual(A.Speed, 0.5f * GameSpeed(), 1.f) && FMath::IsNearlyEqual(A.Max, 0.9f);
+				// The lidar caps the latest time at 10 s (RevealMaxSeconds' ClampMax): only a point beyond 200 m at half the speed would wait for it.
+				bHalfSpeed &= FMath::IsNearlyEqual(A.Speed, 0.5f * GameSpeed(), 1.f) && FMath::IsNearlyEqual(A.Max, FMath::Min(2.f * G.SavedSeconds, 10.f), 0.001f);
+				const float Spread = A.SpawnDt >= 0.f ? A.SpawnDt : A.Shot.Dt;
+				G.Case.SpawnDt = A.SpawnDt;
+				const FFront F = MeasureFront(A.Shot, A.Whole, A.Speed, A.Max);
 				const float Mine = MeasuredFront(A.Shot, A.Whole);
-				// The game's shot nearest in clock, its measured front moved to this shot's clock at the game's speed, halved.
-				const TPair<double, float>* Best = nullptr;
-				for (const TPair<double, float>& B : G.Front40)
-				{
-					if (B.Value > 0.f && (!Best || FMath::Abs(B.Key - A.Shot.Clock) < FMath::Abs(Best->Key - A.Shot.Clock)))
-					{
-						Best = &B;
-					}
-				}
-				if (Mine <= 0.f || !Best)
+				const float Lo = FMath::Min(F.FarthestLitCm, Mine);
+				const float Expected = 0.5f * GameSpeed() * static_cast<float>(A.Shot.Clock - Spread);
+				const float Allow = A.Speed * FMath::Max(A.Shot.Dt, Spread) + 25.f;
+				if (Mine <= 0.f || Expected <= 0.f)
 				{
 					continue;
 				}
 				++Compared;
-				const float Expected = 0.5f * (Best->Value + GameSpeed() * static_cast<float>(A.Shot.Clock - Best->Key));
-				const float Off = FMath::Abs(Mine - Expected);
-				Worst = FMath::Max(Worst, Off);
-				Pairs += FString::Printf(TEXT("%s%.4f s: %.2f m against %.2f m (half of %.2f m at %.4f s)"), Pairs.IsEmpty() ? TEXT("") : TEXT("; "), A.Shot.Clock, Mine / 100.f, Expected / 100.f, Best->Value / 100.f, Best->Key);
+				const bool bOk = Expected >= Lo - Allow && Expected <= Mine + Allow;
+				bWithin &= bOk;
+				Pairs += FString::Printf(TEXT("%s%.4f s: half the speed %.2f m, measured between %.2f and %.2f m (%.2f m allowed)%s"), Pairs.IsEmpty() ? TEXT("") : TEXT("; "), A.Shot.Clock,
+					Expected / 100.f, Lo / 100.f, Mine / 100.f, Allow / 100.f, bOk ? TEXT("") : TEXT(" OUT"));
 			}
-			// One frame's travel at the game's speed and the measure's 25 cm step (before: 40 m a second / 60 + 25 cm).
-			const float Allow = GameSpeed() * FMath::Max(W()->GetDeltaSeconds(), 1.f / 60.f) + 25.f;
-			Check(bHalfSpeed && Compared >= 2 && Worst <= Allow, FString::Printf(TEXT("1: the values followed: the time doubled for the session (0.9 s) halves the pushed speed and moves the front half as far at the same clock time (%s; largest gap %.2f m, at most %.2f m)"),
-				*Pairs, Worst / 100.f, Allow / 100.f));
+			Check(bHalfSpeed && Compared >= 2 && bWithin, FString::Printf(TEXT("1: the values followed: the time doubled for the session (%.2f s) halves the pushed speed and each shot's front stands at half the speed x its clock (%s)"),
+				2.f * G.SavedSeconds, *Pairs));
 			// The figure and the residue back where the cases after these want them.
 			if (AEntity* E = FindEntity())
 			{
@@ -2494,7 +2506,8 @@ namespace ScanRevealDebug
 		for (int32 K = 0; K < 2; ++K)
 		{
 			const bool bOn = K == 0;
-			AddCase(S, bOn ? TEXT("1 today, reveal on") : TEXT("1 today, reveal off"), bOn ? GameSpeed() : 0.f, bOn ? GameMax() : 0.f, {}, 3.0f, false, [bOn]()
+			// Brief 55: with the wave on, the whole scan a second past the farthest point's time (3.08 s at 40 m a second), off at 3 s as before.
+			AddCase(S, bOn ? TEXT("1 today, reveal on") : TEXT("1 today, reveal off"), bOn ? GameSpeed() : 0.f, bOn ? GameMax() : 0.f, {}, bOn ? -1.0f : 3.0f, false, [bOn]()
 			{
 				LinesOn(true);
 				// Jitter and near thinning off for both: two scans from one pose then sample the same texels.

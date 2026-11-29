@@ -11,7 +11,15 @@
 // nothing dropped under the cap, the scan's colour then the entity's, the latest scan only); no sighting, contact or graze
 // from a wall; the switches; shots of a wall across a corridor's mouth and across a walkway from 6 m, in the entity's own
 // colour, to Saved/Screenshots/Brief30. It puts back the run's state, the energy, the residues, the entity's tuning, the
-// settings and the session's switches (a residue it collects stays spent). Development builds only.
+// settings and the session's switches (a residue it collects stays spent). Brief 55: each wall holds its act's WallPoints and
+// the worst case (the figure, the full trail, every residue, WallCount walls) stays 20 points under the cap; from the
+// corridor mouth's pose the wall at the act's value against 250 points (the pixels it lights, its strands' width); the walls'
+// own source (no motion before the marking, the walls' pulse and no tremor after); series of shots of one scan, the camera
+// still: marked with the settings' pulse (each point's level rising and falling, its mean against the pulse at 0, no pixel
+// moving; the mean's own rise and fall logged: each point has its own phase), with the pulse at 0 and not marked (the shots
+// one); Brief 47's width ratio judged only where neither wall's strands are clamped at the opening's edges, else the width
+// against the map's reference; shots to Saved/Screenshots/Brief55.
+// Development builds only.
 
 #include "Debug/TlsDebugCommon.h"
 #include "Area/AreaGenerator.h"
@@ -460,9 +468,13 @@ namespace WallDebug
 		int32 Width = 0;
 		int32 Height = 0;
 		TArray<FColor> Pixels;
+		/** Brief 55: the world's time when it arrived. */
+		double World = 0.0;
 	};
 	static FShot GShot;
 	static bool bShotReady = false;
+	/** Brief 55: false while a series of pulse shots is taken (only its top and its bottom are saved, by the series). */
+	static bool GSaveShot = true;
 	static FDelegateHandle GShotHandle;
 	/** The folder under Saved/Screenshots the next shots go to (Brief 47's width shots go to Brief47). */
 	static FString GShotFolder = TEXT("Brief30");
@@ -494,6 +506,12 @@ namespace WallDebug
 		GShot.Width = Width;
 		GShot.Height = Height;
 		GShot.Pixels = Pixels;
+		GShot.World = W() ? W()->GetTimeSeconds() : 0.0;
+		if (!GSaveShot)
+		{
+			bShotReady = true;
+			return;
+		}
 		TArray64<uint8> Png;
 		FImageUtils::PNGCompressImageArray(Width, Height, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
 		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), GShotFolder, GShot.Label + TEXT(".png")));
@@ -611,6 +629,25 @@ namespace WallDebug
 		float WidthAfterPx = 0.f;
 		float ThicknessAfter = 0.f;
 		TOptional<FVector3f> SavedLook;
+		/** Brief 55: the two walls' clamped strands (their line leaving the opening) and their points on the opening's edge. */
+		int32 ClampedBefore = 0;
+		int32 ClampedNow = 0;
+		int32 EdgeBefore = 0;
+		int32 EdgeNow = 0;
+		double OutBefore = 0.0;
+		double OutNow = 0.0;
+
+		// Brief 55: the walls' points at 250 and at the act's value, and the pulse.
+		TOptional<FVector2f> SavedWallPulse;
+		float SavedAlphaFloor = -1.f;
+		int32 LitAt250 = 0;
+		int32 LitAtNew = 0;
+		float WidthAt250Px = 0.f;
+		float WidthAt250Cm = 0.f;
+		TArray<FShot> Series;
+		/** The pulse-0 series' level of the wall's own pixels, each pixel's median over the shots (the reference for the pulse's). */
+		double FlatMean = -1.0;
+		int32 FlatMedianPixels = 0;
 	};
 	static FCheck G;
 
@@ -619,7 +656,7 @@ namespace WallDebug
 	 * distance from its strand's line in the opening's plane, twice their 90th percentile, seen from the camera at the wall's
 	 * centre. Also counts the points outside the opening.
 	 */
-	static float StrandWidthPx(int32& OutPoints, int32& OutOutside)
+	static float StrandWidthPx(int32& OutPoints, int32& OutOutside, float* OutCm = nullptr)
 	{
 		OutPoints = 0;
 		OutOutside = 0;
@@ -663,6 +700,10 @@ namespace WallDebug
 		}
 		Distances.Sort();
 		const double WidthCm = 2.0 * Distances[FMath::Min(Distances.Num() - 1, Distances.Num() * 9 / 10)];
+		if (OutCm)
+		{
+			*OutCm = static_cast<float>(WidthCm);
+		}
 		FVector CamLoc;
 		FRotator CamRot;
 		C->GetPlayerViewPoint(CamLoc, CamRot);
@@ -676,6 +717,384 @@ namespace WallDebug
 		Note(FString::Printf(TEXT("47: the strands' width: %.1f cm across (twice the 90th percentile of %d points' distance from their line), %.1f px on screen at %.0f cm"),
 			WidthCm, Distances.Num(), FVector2D::Distance(A, B), FVector::Dist(CamLoc, Mid)));
 		return static_cast<float>(FVector2D::Distance(A, B));
+	}
+
+	/**
+	 * Brief 55: whether the first wall's strands are clamped at its opening's edges. A strand is clamped where its own line (its
+	 * arc, sampled at 201 places) leaves the opening by more than 1 cm: the points laid round that part of it are put on the
+	 * opening's edge (AEntityWall::BuildPoints never lets a point out), away from their line, so their distance from it no longer
+	 * follows WallThickness. Also counts the newest scan's points lying on the edge (within 0.5 mm), which only the clamp puts there.
+	 */
+	static int32 ClampedStrands(double& OutFarthestOutCm, int32& OutOnEdge, int32& OutPoints)
+	{
+		OutFarthestOutCm = 0.0;
+		OutOnEdge = 0;
+		OutPoints = 0;
+		const AEntity* E = FindEntity();
+		const AEntityWall* Wall = E && E->GetWalls().Num() > 0 ? E->GetWalls()[0] : nullptr;
+		if (!Wall)
+		{
+			return 0;
+		}
+		const FAreaPassage& P = Wall->GetPassage();
+		const double HW = P.HalfWidth;
+		const double H = Wall->GetHeight();
+		int32 Clamped = 0;
+		for (const FEntityWallStrand& Strand : Wall->GetStrands())
+		{
+			double Out = 0.0;
+			for (int32 K = 0; K <= 200; ++K)
+			{
+				const FVector2D UV = Strand.At(K / 200.0);
+				Out = FMath::Max3(Out, FMath::Abs(UV.X) - HW, FMath::Max(-UV.Y, UV.Y - H));
+			}
+			OutFarthestOutCm = FMath::Max(OutFarthestOutCm, Out);
+			Clamped += Out > 1.0 ? 1 : 0;
+		}
+		int32 Newest = INDEX_NONE;
+		if (const ULidarScanComponent* L = Lidar())
+		{
+			for (const FLidarScanContext& Context : L->GetAliveScans())
+			{
+				Newest = FMath::Max(Newest, Context.ScanIndex);
+			}
+		}
+		TArray<FLidarInjectedPoint> Built;
+		Wall->BuildPoints(Newest, Built);
+		OutPoints = Built.Num();
+		for (const FLidarInjectedPoint& Point : Built)
+		{
+			const FVector D = Point.WorldPosition - P.Centre;
+			const double U = FVector::DotProduct(D, P.Across);
+			OutOnEdge += (FMath::Abs(U) >= HW - 0.05 || D.Z <= 0.05 || D.Z >= H - 0.05) ? 1 : 0;
+		}
+		return Clamped;
+	}
+
+	/** Brief 55: a strand's width on screen from 6 m at the corridor mouth's pose, by map, where one was measured (Brief 47's report, Nov 28). */
+	static float WidthReferencePx(const FString& Map)
+	{
+		return Map == TEXT("Area2_ServerHalls") ? 44.4f : -1.f;
+	}
+
+	// --- Brief 55: the wall's rectangle on a shot and a series of shots of one scan ---
+
+	static int32 MaxChannelOf(const FColor& C) { return FMath::Max3<int32>(C.R, C.G, C.B); }
+
+	static int32 MaxStepOf(const FColor& A, const FColor& B)
+	{
+		return FMath::Max3(FMath::Abs(int32(A.R) - int32(B.R)), FMath::Abs(int32(A.G) - int32(B.G)), FMath::Abs(int32(A.B) - int32(B.B)));
+	}
+
+	/** The first wall's opening (its whole band, either side of its plane) projected on a shot of ShotW x ShotH, grown by a point's size. */
+	static FIntRect WallRect(int32 ShotW, int32 ShotH)
+	{
+		const AEntity* E = FindEntity();
+		const AEntityWall* Wall = E && E->GetWalls().Num() > 0 ? E->GetWalls()[0] : nullptr;
+		const APlayerController* C = PC();
+		int32 ViewX = 0, ViewY = 0;
+		if (C)
+		{
+			C->GetViewportSize(ViewX, ViewY);
+		}
+		if (!Wall || ViewX <= 0 || ViewY <= 0)
+		{
+			return FIntRect();
+		}
+		const FAreaPassage& P = Wall->GetPassage();
+		FBox2D Box(ForceInit);
+		for (const float A : { -1.f, 1.f })
+		{
+			for (const float D : { -1.f, 1.f })
+			{
+				for (const float Z : { 0.f, 1.f })
+				{
+					const FVector Corner = P.Centre + P.Across * (A * P.HalfWidth) + P.Along * (D * Wall->GetThickness()) + FVector(0.f, 0.f, Z * Wall->GetHeight());
+					FVector2D S;
+					if (C->ProjectWorldLocationToScreen(Corner, S, false))
+					{
+						Box += FVector2D(S.X * ShotW / ViewX, S.Y * ShotH / ViewY);
+					}
+				}
+			}
+		}
+		if (!Box.bIsValid)
+		{
+			return FIntRect();
+		}
+		const ULidarScanComponent* L = Lidar();
+		const int32 M = FMath::CeilToInt32((L ? L->PointPixelSize : 3.5f) + 1.f);
+		FIntRect R(FMath::FloorToInt32(Box.Min.X) - M, FMath::FloorToInt32(Box.Min.Y) - M, FMath::CeilToInt32(Box.Max.X) + M, FMath::CeilToInt32(Box.Max.Y) + M);
+		R.Clip(FIntRect(0, 0, ShotW, ShotH));
+		return R;
+	}
+
+	/** What a series of shots of one scan shows of the wall: its rectangle's mean level (red, the entity's colour) per shot, and how the shots differ. */
+	struct FSeries
+	{
+		int32 Shots = 0;
+		FIntRect Rect;
+		TArray<double> Means;
+		double Mean = 0.0;
+		double Top = 0.0;
+		double Bottom = 0.0;
+		int32 TopShot = 0;
+		int32 BottomShot = 0;
+		double Span = 0.0;
+		/** Largest channel step against the first shot anywhere on the shot, and pixels over 3 levels. */
+		int32 MaxStep = 0;
+		int64 Over3 = 0;
+		/** Lit pixels of the rectangle (any channel above 3) with no lit pixel within one pixel on the first shot, or the other way. */
+		int64 Moved = 0;
+		/** Pixels of the rectangle lit (>= 30) on every shot: the median and 90th percentile of (max - min) / (max + min) of their level. */
+		int32 PointPixels = 0;
+		float PointMedian = 0.f;
+		float PointP90 = 0.f;
+		/** Each pixel's median colour over the shots; of the pixels whose median is the entity's colour, their median red's mean, and how many. */
+		double MedianMean = 0.0;
+		int32 MedianOwnPixels = 0;
+		/** The wall's own pixels (the entity's colour on any shot) in the rectangle; the pixels over 3 inside it; the box of every pixel over 3. */
+		int32 OwnPixels = 0;
+		int64 Over3InRect = 0;
+		FIntRect ChangedBox;
+	};
+
+	static FSeries Analyse(const TArray<FShot>& Shots)
+	{
+		FSeries R;
+		R.Shots = Shots.Num();
+		if (Shots.Num() == 0 || Shots[0].Pixels.Num() != Shots[0].Width * Shots[0].Height)
+		{
+			return R;
+		}
+		const int32 Wd = Shots[0].Width, Ht = Shots[0].Height;
+		R.Rect = WallRect(Wd, Ht);
+		const FIntRect& Q = R.Rect;
+		const int32 N = FMath::Max(Q.Area(), 0);
+		TArray<uint8> Lo, Hi;
+		Lo.Init(255, N);
+		Hi.Init(0, N);
+		// The wall's own pixels: those of the entity's colour on any shot (the captured scan's points and lines left out).
+		TArray<bool> Own;
+		Own.Init(false, N);
+		for (const FShot& Shot : Shots)
+		{
+			if (Shot.Pixels.Num() != Wd * Ht)
+			{
+				continue;
+			}
+			int32 J = 0;
+			for (int32 Y = Q.Min.Y; Y < Q.Max.Y; ++Y)
+			{
+				for (int32 X = Q.Min.X; X < Q.Max.X; ++X, ++J)
+				{
+					Own[J] = Own[J] || IsHue(Shot.Pixels[Y * Wd + X], EHue::Entity);
+				}
+			}
+		}
+		int32 OwnCount = 0;
+		for (const bool B : Own)
+		{
+			OwnCount += B ? 1 : 0;
+		}
+		R.OwnPixels = OwnCount;
+		FIntRect Changed(INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN);
+		auto Lit = [](const TArray<FColor>& P, int32 W, int32 H, int32 X, int32 Y) { return X >= 0 && Y >= 0 && X < W && Y < H && MaxChannelOf(P[Y * W + X]) > 3; };
+		auto Near = [&Lit](const TArray<FColor>& P, int32 W, int32 H, int32 X, int32 Y)
+		{
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					if (Lit(P, W, H, X + DX, Y + DY))
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+		for (int32 K = 0; K < Shots.Num(); ++K)
+		{
+			const TArray<FColor>& P = Shots[K].Pixels;
+			if (P.Num() != Wd * Ht)
+			{
+				continue;
+			}
+			double Sum = 0.0;
+			int32 I = 0;
+			for (int32 Y = Q.Min.Y; Y < Q.Max.Y; ++Y)
+			{
+				for (int32 X = Q.Min.X; X < Q.Max.X; ++X, ++I)
+				{
+					const FColor& C = P[Y * Wd + X];
+					Sum += Own[I] ? C.R : 0;
+					const uint8 Level = static_cast<uint8>(MaxChannelOf(C));
+					Lo[I] = FMath::Min(Lo[I], Level);
+					Hi[I] = FMath::Max(Hi[I], Level);
+					if (K > 0)
+					{
+						const bool bLitHere = MaxChannelOf(C) > 3;
+						const bool bLitFirst = MaxChannelOf(Shots[0].Pixels[Y * Wd + X]) > 3;
+						R.Moved += (bLitHere && !Near(Shots[0].Pixels, Wd, Ht, X, Y)) || (bLitFirst && !Near(P, Wd, Ht, X, Y)) ? 1 : 0;
+					}
+				}
+			}
+			R.Means.Add(OwnCount > 0 ? Sum / OwnCount : 0.0);
+			if (K > 0)
+			{
+				for (int32 J = 0; J < P.Num(); ++J)
+				{
+					const int32 Step = MaxStepOf(P[J], Shots[0].Pixels[J]);
+					R.MaxStep = FMath::Max(R.MaxStep, Step);
+					if (Step > 3)
+					{
+						++R.Over3;
+						const int32 X = J % Wd, Y = J / Wd;
+						R.Over3InRect += Q.Contains(FIntPoint(X, Y)) ? 1 : 0;
+						Changed.Min.X = FMath::Min(Changed.Min.X, X);
+						Changed.Min.Y = FMath::Min(Changed.Min.Y, Y);
+						Changed.Max.X = FMath::Max(Changed.Max.X, X);
+						Changed.Max.Y = FMath::Max(Changed.Max.Y, Y);
+					}
+				}
+			}
+		}
+		if (R.Means.Num() == 0)
+		{
+			return R;
+		}
+		R.Top = R.Means[0];
+		R.Bottom = R.Means[0];
+		for (int32 K = 0; K < R.Means.Num(); ++K)
+		{
+			R.Mean += R.Means[K];
+			if (R.Means[K] > R.Top) { R.Top = R.Means[K]; R.TopShot = K; }
+			if (R.Means[K] < R.Bottom) { R.Bottom = R.Means[K]; R.BottomShot = K; }
+		}
+		R.Mean /= R.Means.Num();
+		R.Span = Shots.Last().World - Shots[0].World;
+		R.ChangedBox = R.Over3 > 0 ? Changed : FIntRect();
+		TArray<float> Shares;
+		for (int32 I = 0; I < N; ++I)
+		{
+			if (Own[I] && Lo[I] >= 30)
+			{
+				Shares.Add((Hi[I] - Lo[I]) / FMath::Max(1.f, float(Hi[I] + Lo[I])));
+			}
+		}
+		Shares.Sort();
+		R.PointPixels = Shares.Num();
+		R.PointMedian = Shares.Num() > 0 ? Shares[Shares.Num() / 2] : 0.f;
+		R.PointP90 = Shares.Num() > 0 ? Shares[FMath::Min(Shares.Num() - 1, Shares.Num() * 9 / 10)] : 0.f;
+		// Each pixel's median over the shots, channel by channel.
+		{
+			double Sum = 0.0;
+			int32 Count = 0;
+			TArray<uint8> Rs, Gs, Bs;
+			for (int32 Y = Q.Min.Y; Y < Q.Max.Y; ++Y)
+			{
+				for (int32 X = Q.Min.X; X < Q.Max.X; ++X)
+				{
+					Rs.Reset();
+					Gs.Reset();
+					Bs.Reset();
+					for (const FShot& Shot : Shots)
+					{
+						if (Shot.Pixels.Num() == Wd * Ht)
+						{
+							const FColor& C = Shot.Pixels[Y * Wd + X];
+							Rs.Add(C.R);
+							Gs.Add(C.G);
+							Bs.Add(C.B);
+						}
+					}
+					if (Rs.Num() == 0)
+					{
+						continue;
+					}
+					Rs.Sort();
+					Gs.Sort();
+					Bs.Sort();
+					const int32 M = Rs.Num() / 2;
+					const FColor Median(Rs[M], Gs[M], Bs[M]);
+					if (IsHue(Median, EHue::Entity))
+					{
+						Sum += Median.R;
+						++Count;
+					}
+				}
+			}
+			R.MedianMean = Count > 0 ? Sum / Count : 0.0;
+			R.MedianOwnPixels = Count;
+		}
+		return R;
+	}
+
+	static FString Describe(const FSeries& R)
+	{
+		FString Means;
+		for (const double M : R.Means)
+		{
+			Means += FString::Printf(TEXT("%s%.3f"), Means.IsEmpty() ? TEXT("") : TEXT(" "), M);
+		}
+		return FString::Printf(TEXT("%d shots over %.2f s, wall rectangle %dx%d px (%d,%d)-(%d,%d), its own pixels (the entity's colour on any shot) %d; their mean level (red) %.3f, top %.3f (shot %d), bottom %.3f (shot %d), half its range %.2f%% of its mean; per shot: %s; "
+			"against the first shot: largest step %d, %lld pixels over 3 (%lld in the rectangle, all inside (%d,%d)-(%d,%d)); lit pixels without a lit pixel within 1 px across shots %lld; own pixels lit (>= 30) on every shot %d: level range share median %.3f, p90 %.3f"),
+			R.Shots, R.Span, R.Rect.Width(), R.Rect.Height(), R.Rect.Min.X, R.Rect.Min.Y, R.Rect.Max.X, R.Rect.Max.Y, R.OwnPixels, R.Mean, R.Top, R.TopShot, R.Bottom, R.BottomShot,
+			R.Mean > 0.0 ? 50.0 * (R.Top - R.Bottom) / R.Mean : 0.0, *Means, R.MaxStep, R.Over3, R.Over3InRect, R.ChangedBox.Min.X, R.ChangedBox.Min.Y, R.ChangedBox.Max.X, R.ChangedBox.Max.Y,
+			R.Moved, R.PointPixels, R.PointMedian, R.PointP90);
+	}
+
+	static void SaveShotPng(const FShot& Shot, const FString& Name)
+	{
+		TArray64<uint8> Png;
+		FImageUtils::PNGCompressImageArray(Shot.Width, Shot.Height, TArrayView64<const FColor>(Shot.Pixels.GetData(), Shot.Pixels.Num()), Png);
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief55"), Name + TEXT(".png")));
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+		FFileHelper::SaveArrayToFile(Png, *Path);
+		Note(FString::Printf(TEXT("shot %s saved (%d x %d): %s"), *Name, Shot.Width, Shot.Height, *Path));
+	}
+
+	static void PutFigureAway();
+	static void StandAtSix(const FWallPose& Pose);
+
+	/**
+	 * Brief 55: one wall across the corridor's mouth, one scan from 6 m, the camera still, the scans' alpha floor at 1; after the
+	 * lines' growth and the ready ring's cooldown (5 s), Count shots about 0.1 s apart (over a pulse period of the settings' rate).
+	 */
+	static void AddSeries(TArray<FStep>& S, const FString& Label, TFunction<void()> Setup, bool bRaise, int32 Count = 14)
+	{
+		S.Add(Do(Label + TEXT(": scan"), [Setup, bRaise]()
+		{
+			AEntity* E = FindEntity();
+			if (Setup)
+			{
+				Setup();
+			}
+			// One wall for every series (raised by the first): the series compare the same strands, not two walls' draws.
+			if (bRaise || E->GetWalls().Num() == 0)
+			{
+				E->RaiseWallsAtForTest({ G.Mouth.Candidate });
+			}
+			StandAtSix(G.Mouth);
+			PutFigureAway();
+			StandAtSix(G.Mouth);
+			// The scans before it cleared: one of them holds the residues the cap's case put in front of the camera, which fade
+			// with their own scan (its alpha floor was the lidar's when it was taken).
+			Lidar()->ClearScans(0.f);
+			Lidar()->Scan();
+			G.Series.Reset();
+			return 5.f;
+		}));
+		for (int32 K = 0; K < Count; ++K)
+		{
+			AddShot(S, [Label, K]() { GSaveShot = false; return FString::Printf(TEXT("%s_%02d"), *Label, K); }, [](const FShot& Shot)
+			{
+				G.Series.Add(Shot);
+				GSaveShot = true;
+			});
+			S.Add(Do(TEXT("series wait"), []() { return 0.06f; }));
+		}
 	}
 
 	static void Cleanup()
@@ -699,6 +1118,13 @@ namespace WallDebug
 		AEntity::SetSessionWalls(G.SavedSessionWalls);
 		AEntity::SetSessionWallCount(G.SavedSessionCount);
 		AEntity::SetSessionWallLook(G.LookForm, G.SavedLook);
+		AEntity::SetSessionWallPulse(G.SavedWallPulse);
+		GSaveShot = true;
+		G.Series.Reset();
+		if (ULidarScanComponent* L = Lidar(); L && G.SavedAlphaFloor >= 0.f)
+		{
+			L->AlphaFloor = G.SavedAlphaFloor;
+		}
 		GShotFolder = TEXT("Brief30");
 		if (AEntity* E = FindEntity())
 		{
@@ -885,7 +1311,9 @@ namespace WallDebug
 			G.SavedForms = Settings->EntityForms;
 			G.SavedActs = Settings->ActTuning;
 			G.SavedTestAct = Settings->TestActTuning;
+			G.SavedWallPulse = AEntity::GetSessionWallPulse();
 			GRun.Cleanup = &Cleanup;
+			AEntity::SetSessionWallPulse(TOptional<FVector2f>());
 			AEntity::SetSessionWalls(TOptional<bool>());
 			AEntity::SetSessionWallCount(TOptional<int32>());
 			Run()->SetEntityFound(false, TEXT("tls.WallCheck: start"));
@@ -899,7 +1327,10 @@ namespace WallDebug
 			Note(FString::Printf(TEXT("map %s, act %d, form %s: walls %s, WallCount %d, WallPoints %d, strands %d, bow %.2f, thickness %.1f cm; range %.0f m, min %.0f m, clear of devices %.0f cm, block depth %.0f cm"),
 				*MapShort(), G.Act, *G.Form, Settings->EntityForms.bEntityWalls ? TEXT("on") : TEXT("off"), G.WallCount, G.WallPoints, Form ? Form->WallStrands : -1, Form ? Form->WallBow : -1.f,
 				Form ? Form->WallThickness : -1.f, Settings->EntityForms.WallRangeM, Settings->EntityForms.WallMinDistanceM, Settings->EntityForms.WallClearOfDevices, Settings->EntityForms.WallBlockDepth));
-			Check(E->AreWallsOn() && G.WallCount == (G.Act == 4 ? 3 : 2) && G.WallPoints == 250, FString::Printf(TEXT("walls on, WallCount %d (act %d), WallPoints %d"), G.WallCount, G.Act, G.WallPoints));
+			// Brief 55: WallPoints 500 in acts 1, 3 and 4 and 253 in act 2 (250 everywhere before).
+			const int32 WantPoints = G.Act == 2 ? 253 : 500;
+			Check(E->AreWallsOn() && G.WallCount == (G.Act == 4 ? 3 : 2) && G.WallPoints == WantPoints, FString::Printf(TEXT("walls on, WallCount %d (act %d), WallPoints %d (the act's value: %d)"),
+				G.WallCount, G.Act, G.WallPoints, WantPoints));
 			return 0.f;
 		}));
 
@@ -1436,8 +1867,12 @@ namespace WallDebug
 			}
 			Check(Points == 3 * G.WallPoints && Outside == 0, FString::Printf(TEXT("6: every point of the wall lies inside its opening (%d points in 3 scans, %d outside; %d strands, %.1f cm thick)"), Points, Outside,
 				Wall->GetStrands().Num(), Wall->GetThickness()));
-			Check(E->GetLidarSourceSettings_Implementation().Color.Equals(UTheLastShiftSettings::GetScanColors().Scan) && E->GetLidarSourceSettings_Implementation().FadeMode == ELidarFadeMode::UntilNextScan,
-				TEXT("6: not found, the walls' points take the scan's colour, shown by the latest scan only (the entity's source: UntilNextScan)"));
+			// Brief 55: the walls' own source (UEntityWallSource), with the entity's colour and fade.
+			const FLidarSourceSettings WallSettings = E->GetSourceSettingsOf(true);
+			Check(E->GetWallSource() && WallSettings.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan) && WallSettings.FadeMode == ELidarFadeMode::UntilNextScan,
+				TEXT("6: not found, the walls' points take the scan's colour, shown by the latest scan only (the walls' source: UntilNextScan)"));
+			Check(WallSettings.TremorRadius == 0.f && WallSettings.PulseShare == 0.f,
+				FString::Printf(TEXT("55: not found, the walls' source asks for no motion (tremor %.2f cm, pulse %.2f)"), WallSettings.TremorRadius, WallSettings.PulseShare));
 			return 0.f;
 		}));
 		S.Add(Do(TEXT("7 scan 1"), []() { Lidar()->Scan(); return 0.5f; }));
@@ -1562,6 +1997,15 @@ namespace WallDebug
 			Check(Stats.OverCap == 0 && Lidar()->GetLastDroppedInjectedPoints() == 0 && Entity + ResiduePoints <= Lidar()->MaxInjectedPointsPerScan && E->GetLastGatheredWallPoints() == G.WallCount * G.WallPoints,
 				FString::Printf(TEXT("6: the figure, the trail, every residue and %d walls in one scan's coverage drop no injected point (%d of %d; %d outside the coverage)"), G.WallCount,
 					Entity + ResiduePoints, Lidar()->MaxInjectedPointsPerScan, Stats.OutsideCoverage));
+			// Brief 55: the worst case, computed: the figure, the full trail, every residue and WallCount walls of the act's
+			// WallPoints, with 20 points to spare under the cap.
+			const int32 TrailMax = FMath::FloorToInt32(FMath::Clamp(E->TrailReach, 0.f, 5000.f) / FMath::Clamp(E->TrailPointSpacing, 5.f, 500.f));
+			const int32 Worst = E->GetFigurePointCountNow() + TrailMax + ResiduePoints + G.WallCount * G.WallPoints;
+			const int32 Allowed = Lidar()->MaxInjectedPointsPerScan - 20;
+			Note(FString::Printf(TEXT("55 WORST %s: figure %d + full trail %d + %d residues %d + %d walls x %d = %d of %d (the cap %d less 20)"), *MapShort(), E->GetFigurePointCountNow(), TrailMax,
+				Residues, ResiduePoints, G.WallCount, G.WallPoints, Worst, Allowed, Lidar()->MaxInjectedPointsPerScan));
+			Check(Worst <= Allowed && E->GetLastGatheredWallPoints() == G.WallCount * G.WallPoints, FString::Printf(TEXT("55: the worst case stays under the cap with 20 to spare (%d of %d) and each wall holds the act's %d points (%d in %d walls)"),
+				Worst, Allowed, G.WallPoints, E->GetLastGatheredWallPoints(), G.WallCount));
 			for (const TPair<TWeakObjectPtr<AResidue>, FVector>& Moved : G.MovedResidues)
 			{
 				if (AResidue* Residue = Moved.Key.Get())
@@ -1587,7 +2031,11 @@ namespace WallDebug
 			StandAtSix(G.Mouth);
 			PutFigureAway();
 			StandAtSix(G.Mouth);
-			Check(E->GetLidarSourceSettings_Implementation().Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("6: found, the walls' points take the entity's own colour"));
+			const FLidarSourceSettings WallSettings = E->GetSourceSettingsOf(true);
+			const FVector2f Pulse = AEntity::GetWallPulseNow();
+			Check(WallSettings.Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("6: found, the walls' points take the entity's own colour"));
+			Check(WallSettings.TremorRadius == 0.f && FMath::IsNearlyEqual(WallSettings.PulseShare, Pulse.X) && FMath::IsNearlyEqual(WallSettings.PulseRate, Pulse.Y) && Pulse.X > 0.f,
+				FString::Printf(TEXT("55: found, the walls' source asks for their pulse (%.2f at %.2f a second) and no tremor (%.2f cm)"), WallSettings.PulseShare, WallSettings.PulseRate, WallSettings.TremorRadius));
 			Lidar()->Scan();
 			return 0.6f;
 		}));
@@ -1621,6 +2069,10 @@ namespace WallDebug
 		{
 			int32 Points = 0, Outside = 0;
 			G.WidthBeforePx = StrandWidthPx(Points, Outside);
+			int32 All = 0;
+			G.ClampedBefore = ClampedStrands(G.OutBefore, G.EdgeBefore, All);
+			Note(FString::Printf(TEXT("55: the wall at half WallThickness: %d of %d strands clamped (their line out of the opening by %.1f cm at most), %d of %d points on the opening's edge"),
+				G.ClampedBefore, FindEntity()->GetWalls()[0]->GetStrands().Num(), G.OutBefore, G.EdgeBefore, All));
 		});
 		S.Add(Do(TEXT("47 width now"), []()
 		{
@@ -1636,12 +2088,186 @@ namespace WallDebug
 			int32 Points = 0, Outside = 0;
 			G.WidthAfterPx = StrandWidthPx(Points, Outside);
 			const float Ratio = G.WidthAfterPx / FMath::Max(G.WidthBeforePx, 0.01f);
-			Check(Ratio >= 1.6f && Ratio <= 2.4f, FString::Printf(TEXT("47: from 6 m a strand is twice as wide on screen as before, within a fifth (%.1f px against %.1f px: x%.2f; %d entity-coloured pixels)"),
-				G.WidthAfterPx, G.WidthBeforePx, Ratio, CountHue(Shot, EHue::Entity)));
+			int32 All = 0;
+			G.ClampedNow = ClampedStrands(G.OutNow, G.EdgeNow, All);
+			Note(FString::Printf(TEXT("55: the wall at WallThickness: %d of %d strands clamped (their line out of the opening by %.1f cm at most), %d of %d points on the opening's edge"),
+				G.ClampedNow, FindEntity()->GetWalls()[0]->GetStrands().Num(), G.OutNow, G.EdgeNow, All));
+			if (G.ClampedBefore == 0 && G.ClampedNow == 0)
+			{
+				Check(Ratio >= 1.6f && Ratio <= 2.4f, FString::Printf(TEXT("47: from 6 m a strand is twice as wide on screen as before, within a fifth (%.1f px against %.1f px: x%.2f; %d entity-coloured pixels)"),
+					G.WidthAfterPx, G.WidthBeforePx, Ratio, CountHue(Shot, EHue::Entity)));
+			}
+			else
+			{
+				// Brief 55: clamped strands' points lie on the opening's edge, not round their line: the ratio is logged, and the width
+				// is judged against the reference's instead (where the map has one).
+				Note(FString::Printf(TEXT("47: the walls' strands are clamped at the opening's edges (%d and %d strands): the ratio is logged, not judged (%.1f px against %.1f px: x%.2f)"),
+					G.ClampedBefore, G.ClampedNow, G.WidthAfterPx, G.WidthBeforePx, Ratio));
+				const float Reference = WidthReferencePx(MapShort());
+				if (Reference > 0.f)
+				{
+					Check(FMath::Abs(G.WidthAfterPx - Reference) <= 0.1f * Reference, FString::Printf(TEXT("47: from 6 m the strands' width on screen is the reference's within a tenth (%.1f px against %.1f px, Nov 28)"),
+						G.WidthAfterPx, Reference));
+				}
+				else
+				{
+					Note(FString::Printf(TEXT("47: no reference width for %s: the width is judged against the wall at 250 points (the 55 check)"), *MapShort()));
+				}
+			}
 			Check(Points == G.WallPoints && Outside == 0, FString::Printf(TEXT("47: with the wider strands every point of the wall lies inside its opening (%d points, %d outside; WallThickness %.1f cm), no point added"),
 				Points, Outside, G.ThicknessAfter));
 			GShotFolder = TEXT("Brief30");
 		});
+
+		// --- Brief 55: the walls' points (250 against the act's value) and their pulse ---
+		S.Add(Do(TEXT("55 the wall at 250 points"), []()
+		{
+			AEntity* E = FindEntity();
+			ULidarScanComponent* L = Lidar();
+			G.SavedAlphaFloor = L->AlphaFloor;
+			// The scans' own age fade held at full: only the pulse can change a pixel of one scan.
+			L->AlphaFloor = 1.f;
+			GShotFolder = TEXT("Brief55");
+			// The density shots with the pulse at 0, so that both count the same light.
+			AEntity::SetSessionWallPulse(FVector2f(0.f, 0.f));
+			UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
+			if (Settings->ActTuning.IsValidIndex(G.Act - 1))
+			{
+				Settings->ActTuning[G.Act - 1].WallPoints = 250;
+			}
+			E->RaiseWallsAtForTest({ G.Mouth.Candidate });
+			StandAtSix(G.Mouth);
+			PutFigureAway();
+			StandAtSix(G.Mouth);
+			Lidar()->Scan();
+			return 0.6f;
+		}));
+		AddShot(S, []() { return FString::Printf(TEXT("%s_%s_Wall_250"), *MapShort(), *G.Form); }, [](const FShot& Shot)
+		{
+			int32 Points = 0, Outside = 0;
+			G.LitAt250 = CountHue(Shot, EHue::Entity);
+			G.WidthAt250Px = StrandWidthPx(Points, Outside, &G.WidthAt250Cm);
+			Note(FString::Printf(TEXT("55: the wall at 250 points: %d points (%d outside), %d entity-coloured pixels, strands %.1f cm, %.1f px wide"), Points, Outside, G.LitAt250, G.WidthAt250Cm, G.WidthAt250Px));
+		});
+		S.Add(Do(TEXT("55 the wall at the act's value"), []()
+		{
+			AEntity* E = FindEntity();
+			UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
+			if (Settings->ActTuning.IsValidIndex(G.Act - 1) && G.SavedActs.IsValidIndex(G.Act - 1))
+			{
+				Settings->ActTuning[G.Act - 1].WallPoints = G.SavedActs[G.Act - 1].WallPoints;
+			}
+			E->RaiseWallsAtForTest({ G.Mouth.Candidate });
+			StandAtSix(G.Mouth);
+			Lidar()->Scan();
+			return 0.6f;
+		}));
+		AddShot(S, []() { return FString::Printf(TEXT("%s_%s_Wall_%d"), *MapShort(), *G.Form, G.WallPoints); }, [](const FShot& Shot)
+		{
+			int32 Points = 0, Outside = 0;
+			float WidthCm = 0.f;
+			G.LitAtNew = CountHue(Shot, EHue::Entity);
+			const float WidthPx = StrandWidthPx(Points, Outside, &WidthCm);
+			const float Ratio = G.LitAtNew / FMath::Max(1.f, float(G.LitAt250));
+			Note(FString::Printf(TEXT("55 NUMBERS %s: the wall at %d points lights %d pixels, at 250 %d (x%.2f); strands %.1f cm, %.1f px wide (at 250: %.1f cm, %.1f px)"), *MapShort(), G.WallPoints, G.LitAtNew,
+				G.LitAt250, Ratio, WidthCm, WidthPx, G.WidthAt250Cm, G.WidthAt250Px));
+			Check(Points == G.WallPoints && Outside == 0, FString::Printf(TEXT("55: the wall holds the act's %d points, every one inside its opening (%d, %d outside)"), G.WallPoints, Points, Outside));
+			if (G.WallPoints >= 500)
+			{
+				Check(Ratio >= 1.7f, FString::Printf(TEXT("55: from 6 m the wall at %d points lights at least 1.7 times the pixels it lights at 250 (%d against %d: x%.2f)"), G.WallPoints, G.LitAtNew, G.LitAt250, Ratio));
+			}
+			else
+			{
+				Note(FString::Printf(TEXT("55: %d points a wall here: the pixels against 250 are logged, not judged (x%.2f)"), G.WallPoints, Ratio));
+			}
+			Check(FMath::Abs(WidthCm - G.WidthAt250Cm) <= 0.1f * G.WidthAt250Cm && FMath::Abs(WidthPx - G.WidthAt250Px) <= 0.1f * G.WidthAt250Px,
+				FString::Printf(TEXT("55: the strands as wide as at 250 points, within a tenth (%.1f cm, %.1f px against %.1f cm, %.1f px; Area1_Hull on Nov 29: 10.6 cm, 13.5 px)"), WidthCm, WidthPx,
+					G.WidthAt250Cm, G.WidthAt250Px));
+		});
+		// The pulse at 0 (marked): the reference level, and the shots are one.
+		AddSeries(S, TEXT("55 flat"), []()
+		{
+			Run()->SetEntityFound(true, TEXT("tls.WallCheck: the walls' pulse"));
+			AEntity::SetSessionWallPulse(FVector2f(0.f, 0.f));
+		}, true);
+		S.Add(Do(TEXT("55 flat: judge"), []()
+		{
+			const FSeries R = Analyse(G.Series);
+			G.FlatMean = R.MedianMean;
+			G.FlatMedianPixels = R.MedianOwnPixels;
+			if (G.Series.Num() > 0)
+			{
+				SaveShotPng(G.Series[0], FString::Printf(TEXT("%s_%s_Wall_Flat_First"), *MapShort(), *G.Form));
+				SaveShotPng(G.Series.Last(), FString::Printf(TEXT("%s_%s_Wall_Flat_Last"), *MapShort(), *G.Form));
+			}
+			Note(FString::Printf(TEXT("55 FLAT %s: %s"), *MapShort(), *Describe(R)));
+			Check(R.Shots >= 10 && R.Over3 == 0, FString::Printf(TEXT("55: with WallPulseShare 0 the shots are one (%d shots over %.2f s, %lld pixels over 3 levels, largest step %d)"), R.Shots, R.Span, R.Over3, R.MaxStep));
+			G.Series.Reset();
+			return 0.f;
+		}));
+		// The settings' pulse (marked).
+		AddSeries(S, TEXT("55 pulse"), []()
+		{
+			Run()->SetEntityFound(true, TEXT("tls.WallCheck: the walls' pulse"));
+			AEntity::SetSessionWallPulse(TOptional<FVector2f>());
+		}, false);
+		S.Add(Do(TEXT("55 pulse: judge"), []()
+		{
+			const FSeries R = Analyse(G.Series);
+			const FVector2f Pulse = AEntity::GetWallPulseNow();
+			if (G.Series.Num() > 0)
+			{
+				SaveShotPng(G.Series[0], FString::Printf(TEXT("%s_%s_Wall_Pulse_First"), *MapShort(), *G.Form));
+				SaveShotPng(G.Series.Last(), FString::Printf(TEXT("%s_%s_Wall_Pulse_Last"), *MapShort(), *G.Form));
+			}
+			Note(FString::Printf(TEXT("55 PULSE %s (share %.2f at %.2f a second, a period of %.2f s): %s"), *MapShort(), Pulse.X, Pulse.Y, Pulse.Y > 0.f ? 1.f / Pulse.Y : 0.f, *Describe(R)));
+			if (R.Means.Num() > 0)
+			{
+				SaveShotPng(G.Series[R.TopShot], FString::Printf(TEXT("%s_%s_Wall_Pulse_Top"), *MapShort(), *G.Form));
+				SaveShotPng(G.Series[R.BottomShot], FString::Printf(TEXT("%s_%s_Wall_Pulse_Bottom"), *MapShort(), *G.Form));
+			}
+			// The lidar gives each injected point its own phase: a wall shimmers point by point and its mean level stays nearly
+			// steady, so the mean's rise and fall is logged, not judged (before: at least a third of WallPulseShare of its mean).
+			Note(FString::Printf(TEXT("55: the mean level of the wall's own pixels over the shots moves by %.2f%% of its mean either way (logged: each point pulses on its own phase)"),
+				R.Mean > 0.0 ? 50.0 * (R.Top - R.Bottom) / R.Mean : 0.0));
+			Check(R.Shots >= 10 && Pulse.Y > 0.f && R.Span >= 1.0 / Pulse.Y, FString::Printf(TEXT("55: the shots of the settings' pulse span a period (%d shots over %.2f s, a period %.2f s)"),
+				R.Shots, R.Span, Pulse.Y > 0.f ? 1.f / Pulse.Y : 0.f));
+			// Each own pixel's level over the period is its median over the shots: a sine's median is its mean, and the median
+			// passes unchanged through the screen's tone curve and its clip at 255, which bend the screen's mean of a pulse below
+			// the pulse's own mean (the shots' mean is logged beside it).
+			Check(G.FlatMean > 0.0 && FMath::Abs(R.MedianMean - G.FlatMean) <= G.FlatMean / 20.0, FString::Printf(TEXT("55: its level over the period within a twentieth of its level with the pulse at 0 (each pixel's median over the shots: %.3f against %.3f over %d and %d pixels; the shots' mean %.3f)"),
+				R.MedianMean, G.FlatMean, R.MedianOwnPixels, G.FlatMedianPixels, R.Mean));
+			Check(R.PointPixels > 0 && R.PointMedian >= Pulse.X / 3.f, FString::Printf(TEXT("55: each of its points rises and falls about its own level (the pixels lit on every shot: level range share median %.3f, p90 %.3f, over %d pixels; at least a third of %.2f)"),
+				R.PointMedian, R.PointP90, R.PointPixels, Pulse.X));
+			Check(R.Moved == 0, FString::Printf(TEXT("55: no pixel of the wall moves (lit pixels with no lit pixel within one pixel across the shots: %lld)"), R.Moved));
+			G.Series.Reset();
+			return 0.f;
+		}));
+		// Not marked: the settings' pulse asked for nothing.
+		AddSeries(S, TEXT("55 not marked"), []()
+		{
+			Run()->SetEntityFound(false, TEXT("tls.WallCheck: the walls before the marking"));
+			AEntity::SetSessionWallPulse(TOptional<FVector2f>());
+		}, false);
+		S.Add(Do(TEXT("55 not marked: judge"), []()
+		{
+			const FSeries R = Analyse(G.Series);
+			if (G.Series.Num() > 0)
+			{
+				SaveShotPng(G.Series[0], FString::Printf(TEXT("%s_%s_Wall_NotMarked_First"), *MapShort(), *G.Form));
+				SaveShotPng(G.Series.Last(), FString::Printf(TEXT("%s_%s_Wall_NotMarked_Last"), *MapShort(), *G.Form));
+			}
+			Note(FString::Printf(TEXT("55 NOTMARKED %s: %s"), *MapShort(), *Describe(R)));
+			Check(R.Shots >= 10 && R.Over3 == 0, FString::Printf(TEXT("55: with the entity not marked the shots are one (%lld pixels over 3 levels, largest step %d)"), R.Over3, R.MaxStep));
+			G.Series.Reset();
+			Run()->SetEntityFound(true, TEXT("tls.WallCheck: the entity's own colour"));
+			if (G.SavedAlphaFloor >= 0.f)
+			{
+				Lidar()->AlphaFloor = G.SavedAlphaFloor;
+			}
+			GShotFolder = TEXT("Brief30");
+			return 0.f;
+		}));
 		S.Add(Do(TEXT("6 latest scan only: a scan looking away"), []()
 		{
 			// Turned away first: the capture follows the camera, which takes the new view on the pawn's next tick.

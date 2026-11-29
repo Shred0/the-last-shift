@@ -108,10 +108,22 @@ bool AEntity::EnsureBound()
 		{
 			Old->OnBeat.RemoveDynamic(this, &AEntity::HandleBeat);
 			Old->UnregisterPointSource(TScriptInterface<ILidarPointSource>(this));
+			if (WallSource)
+			{
+				Old->UnregisterPointSource(TScriptInterface<ILidarPointSource>(WallSource));
+			}
 		}
 		Director = NewDirector;
 		NewDirector->OnBeat.AddUniqueDynamic(this, &AEntity::HandleBeat);
 		NewDirector->RegisterPointSource(TScriptInterface<ILidarPointSource>(this));
+		// Brief 55: the walls' own source, right after the entity and at its priority, so the cap keeps the figure first, then
+		// the trail, then the walls, then the residues (ties keep the registration order).
+		if (!WallSource)
+		{
+			WallSource = NewObject<UEntityWallSource>(this, TEXT("EntityWallSource"), RF_Transient);
+			WallSource->SetEntity(this);
+		}
+		NewDirector->RegisterPointSource(TScriptInterface<ILidarPointSource>(WallSource));
 		UE_LOG(LogEntity, Log, TEXT("%s: bound to %s's scan director."), *GetName(), *GetNameSafe(Pawn));
 	}
 	return TimeState && Director.IsValid();
@@ -128,6 +140,10 @@ void AEntity::Unbind()
 	{
 		Current->OnBeat.RemoveDynamic(this, &AEntity::HandleBeat);
 		Current->UnregisterPointSource(TScriptInterface<ILidarPointSource>(this));
+		if (WallSource)
+		{
+			Current->UnregisterPointSource(TScriptInterface<ILidarPointSource>(WallSource));
+		}
 	}
 	Director.Reset();
 }
@@ -896,13 +912,11 @@ void AEntity::GatherLidarPoints_Implementation(const FLidarScanContext& Context,
 {
 	LastGatheredFigurePoints = 0;
 	LastGatheredTrailPoints = 0;
-	LastGatheredWallPoints = 0;
 	if (!bManifested || !TimeState || !TimeState->IsStopped())
 	{
-		// A scan without the figure is not a clear sighting: the row starts again.
+		// A scan without the figure is not a clear sighting: the row starts again. (Brief 55: the walls are gathered by their
+		// own source, UEntityWallSource, and stand even when the figure failed to appear.)
 		SightingStreak = 0;
-		// Brief 30: the Stop's walls stand even when the figure failed to appear.
-		GatherWallPoints(Context, OutPoints);
 		return;
 	}
 
@@ -951,8 +965,8 @@ void AEntity::GatherLidarPoints_Implementation(const FLidarScanContext& Context,
 	}
 	LastGatheredTrailPoints = OutPoints.Num() - FirstTrail;
 
-	// Brief 30: the walls' points, after the figure's and the trail's: no part of the figure, so the check below never sees them.
-	GatherWallPoints(Context, OutPoints);
+	// Brief 30: the walls' points come after the figure's and the trail's, never part of the figure: since Brief 55 from the
+	// walls' own source (UEntityWallSource), registered right after this one.
 
 	// Until it is found: did this scan keep more than ClearSightingShare of the figure (never the trail)? ClearSightingScans
 	// such scans in a row make a clear sighting, and the Stop has it.
@@ -1197,15 +1211,23 @@ bool AEntity::IsFound() const
 
 FLinearColor AEntity::GetPointColor() const
 {
-	const FScanColors& Colors = UTheLastShiftSettings::GetScanColors();
-	return IsFound() ? Colors.Entity : Colors.Scan;
+	// Brief 55: read where the motion is, so that the colour and the motion follow the one marking.
+	return GetSourceSettingsOf(false).Color;
 }
 
 FLidarSourceSettings AEntity::GetLidarSourceSettings_Implementation() const
 {
+	return GetSourceSettingsOf(false);
+}
+
+FLidarSourceSettings AEntity::GetSourceSettingsOf(bool bWalls) const
+{
+	// Brief 55: the one place where the marking is read for the entity's points: its colour and its motion, from the same scan.
+	const bool bMarked = IsFound();
 	FLidarSourceSettings Settings;
 	// The scan's colour until it is found, its own after (the two owners of ScanColors).
-	Settings.Color = GetPointColor();
+	const FScanColors& Colors = UTheLastShiftSettings::GetScanColors();
+	Settings.Color = bMarked ? Colors.Entity : Colors.Scan;
 	Settings.IntensityMultiplier = IntensityMultiplier;
 	// Shown by the latest scan only: full until the next scan starts, then gone, so there is one snapshot at most.
 	Settings.FadeMode = ELidarFadeMode::UntilNextScan;
@@ -1215,9 +1237,21 @@ FLidarSourceSettings AEntity::GetLidarSourceSettings_Implementation() const
 	// Once a scan has shown it, it stays visible when geometry comes between it and the player, like the scan's points.
 	// The capture still decides whether a scan picks it up (bOccludeByCapture): a scan does not reveal it through a wall.
 	Settings.bShowBehindGeometry = true;
+	// Brief 55: nothing of the entity moves before it is marked: no tremor, no pulse.
+	if (!bMarked)
+	{
+		return Settings;
+	}
+	if (bWalls)
+	{
+		// The walls pulse (their own values, all of it: MotionWeight 1) and never tremble.
+		const FVector2f Pulse = GetWallPulseNow();
+		Settings.PulseShare = Pulse.X;
+		Settings.PulseRate = Pulse.Y;
+		return Settings;
+	}
 	// Brief 47: the figure trembles and pulses (EntityForms, or the session's values); its points ask for all of it
-	// (FLidarInjectedPoint::MotionWeight 1), the trail's and the walls' for none (0), so they stand still. One source keeps
-	// the order the cap cuts in: the figure first, then the trail, then the walls.
+	// (FLidarInjectedPoint::MotionWeight 1), the trail's for none (0), so it stands still.
 	const FVector4f Motion = GetFigureMotionNow();
 	Settings.TremorRadius = Motion.X;
 	Settings.TremorRate = Motion.Y;
@@ -1229,6 +1263,27 @@ FLidarSourceSettings AEntity::GetLidarSourceSettings_Implementation() const
 namespace
 {
 	TOptional<FVector4f> GSessionFigureMotion;
+}
+
+FVector2f AEntity::GetWallPulseNow()
+{
+	if (SessionWallPulse.IsSet())
+	{
+		const FVector2f& P = SessionWallPulse.GetValue();
+		return FVector2f(FMath::Clamp(P.X, 0.f, 1.f), FMath::Clamp(P.Y, 0.f, 30.f));
+	}
+	const FEntityForms& Forms = UTheLastShiftSettings::Get()->EntityForms;
+	return FVector2f(FMath::Clamp(Forms.WallPulseShare, 0.f, 1.f), FMath::Clamp(Forms.WallPulseRate, 0.f, 30.f));
+}
+
+void AEntity::SetSessionWallPulse(TOptional<FVector2f> Pulse)
+{
+	SessionWallPulse = Pulse;
+}
+
+TOptional<FVector2f> AEntity::GetSessionWallPulse()
+{
+	return SessionWallPulse;
 }
 
 FVector4f AEntity::GetFigureMotionNow()

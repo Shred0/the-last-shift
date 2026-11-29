@@ -102,7 +102,8 @@ void UScanDirectorComponent::RegisterPointSource(TScriptInterface<ILidarPointSou
 
 int32 UScanDirectorComponent::GetPointSourcePriority(const UObject* Source)
 {
-	if (Cast<AEntity>(Source))
+	// Brief 55: the entity's walls are a source of their own at the entity's priority (registered right after it).
+	if (Cast<AEntity>(Source) || Cast<UEntityWallSource>(Source))
 	{
 		return ScanDirector::EntityPriority;
 	}

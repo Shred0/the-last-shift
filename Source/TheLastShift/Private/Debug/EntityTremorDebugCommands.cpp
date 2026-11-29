@@ -11,8 +11,12 @@
 // levels from frame to frame); in the scan's colour and in the entity's own; off is off (the 120 frames one frame); the
 // values followed (radius 6 cm and pulse 0.5; each half off on its own); behind the pause menu it stands still and goes on
 // after; what a scan decides (gathered, outside the coverage, over the cap, uploaded, behind the captured depth, alive on the
-// GPU) the same with the tremor on and off. Shots to Saved/Screenshots/Brief47. It puts back the run's state, the residues,
-// the lidar's alpha floor, the session's values and the walls. Development builds only.
+// GPU) the same with the tremor on and off. Brief 55: nothing of the entity moves before it is marked (case 1, the settings'
+// values: the frames one, figure, trail and walls); the marking by a clear sighting in case 1's Stop, and the first scan of
+// the next Stop, in the entity's own colour, trembling and pulsing inside the figure and the walls and nowhere else (case 2);
+// a run restored with the entity found, its first scan (case 2b); the cases of the values (3 to 6) run marked, the walls'
+// pulse at 0. tls.Entity.WallLook also takes the walls' pulse share and rate. Shots to Saved/Screenshots/Brief55. It puts
+// back the run's state, the residues, the lidar's alpha floor, the session's values and the walls. Development builds only.
 
 #include "Debug/TlsDebugCommon.h"
 #include "Area/AreaTypes.h"
@@ -348,6 +352,10 @@ namespace EntityTremorDebug
 		/** The rectangle of the figure's points' own places, and it grown by the margin (shot pixels, Max exclusive). */
 		FIntRect Own;
 		FIntRect Grown;
+		/** Brief 55: the first wall's opening on the shot, grown by a point's size (empty when no wall stands). */
+		FIntRect WallGrown;
+		/** Brief 55: pixels inside WallGrown and outside Grown that changed against the first frame by more than 3 levels. */
+		int64 WallChanged = 0;
 		float MarginPx = 0.f;
 		float RadiusPx = 0.f;
 
@@ -363,6 +371,11 @@ namespace EntityTremorDebug
 		/** Any pixel against the first frame by more than 3 levels: how many (all frames), the farthest from Own (px). */
 		int64 ChangedFromFirst = 0;
 		float FarthestFromOwn = 0.f;
+		/** Brief 55: where the farthest changed pixel is, its colour on the first frame and on the frame it was found in, and that frame. */
+		FIntPoint FarthestAt = FIntPoint(-1, -1);
+		FColor FarthestFirst;
+		FColor FarthestNow;
+		int32 FarthestFrame = -1;
 		/** Pixels dark in the first frame (max channel <= 10) that light up (>= 40) in a later frame. */
 		int64 NewlyLit = 0;
 		double WorldSpan = 0.0;
@@ -381,7 +394,7 @@ namespace EntityTremorDebug
 	{
 		TArray64<uint8> Png;
 		FImageUtils::PNGCompressImageArray(Width, Height, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
-		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief47"), Name + TEXT(".png")));
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief55"), Name + TEXT(".png")));
 		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
 		FFileHelper::SaveArrayToFile(Png, *Path);
 		Note(FString::Printf(TEXT("shot %s saved (%d x %d): %s"), *Name, Width, Height, *Path));
@@ -458,6 +471,34 @@ namespace EntityTremorDebug
 		const int32 M = FMath::CeilToInt32(GF.MarginPx);
 		GF.Grown = FIntRect(GF.Own.Min.X - M, GF.Own.Min.Y - M, GF.Own.Max.X + M, GF.Own.Max.Y + M);
 		GF.Grown.Clip(FIntRect(0, 0, ShotW, ShotH));
+
+		// Brief 55: the first wall's opening (its band either side of its plane), grown by a point's size.
+		GF.WallGrown = FIntRect();
+		if (const AEntityWall* Wall = E->GetWalls().Num() > 0 ? E->GetWalls()[0] : nullptr)
+		{
+			const FAreaPassage& P = Wall->GetPassage();
+			FBox2D WallBox(ForceInit);
+			for (const float A : { -1.f, 1.f })
+			{
+				for (const float D : { -1.f, 1.f })
+				{
+					for (const float Z : { 0.f, 1.f })
+					{
+						FVector2D S;
+						if (C->ProjectWorldLocationToScreen(P.Centre + P.Across * (A * P.HalfWidth) + P.Along * (D * Wall->GetThickness()) + FVector(0.f, 0.f, Z * Wall->GetHeight()), S, false))
+						{
+							WallBox += FVector2D(S.X * SX, S.Y * SY);
+						}
+					}
+				}
+			}
+			if (WallBox.bIsValid)
+			{
+				const int32 WM = FMath::CeilToInt32(PointPx + 1.f);
+				GF.WallGrown = FIntRect(FMath::FloorToInt32(WallBox.Min.X) - WM, FMath::FloorToInt32(WallBox.Min.Y) - WM, FMath::CeilToInt32(WallBox.Max.X) + WM, FMath::CeilToInt32(WallBox.Max.Y) + WM);
+				GF.WallGrown.Clip(FIntRect(0, 0, ShotW, ShotH));
+			}
+		}
 	}
 
 	static float DistanceFromOwn(int32 X, int32 Y)
@@ -498,7 +539,10 @@ namespace EntityTremorDebug
 				{
 					const int32 I = Y * Wd + X;
 					const bool bInside = GF.Grown.Contains(FIntPoint(X, Y));
-					if (!bInside)
+					// Brief 55: the wall's rectangle is not "outside" (marked, the walls pulse); its changes are counted apart.
+					const bool bInWallRect = GF.WallGrown.Contains(FIntPoint(X, Y));
+					const bool bInWall = !bInside && bInWallRect;
+					if (!bInside && !bInWall)
 					{
 						const int32 Step = MaxStep(P[I], GF.Prev[I]);
 						GF.OutsideMaxStep = FMath::Max(GF.OutsideMaxStep, Step);
@@ -507,8 +551,28 @@ namespace EntityTremorDebug
 					if (MaxStep(P[I], GF.First[I]) > 3)
 					{
 						++GF.ChangedFromFirst;
-						GF.FarthestFromOwn = FMath::Max(GF.FarthestFromOwn, DistanceFromOwn(X, Y));
-						GF.NewlyLit += (MaxChannel(GF.First[I]) <= 10 && MaxChannel(P[I]) >= 40) ? 1 : 0;
+						if (bInWall)
+						{
+							++GF.WallChanged;
+						}
+						if (!bInWall)
+						{
+							GF.NewlyLit += (MaxChannel(GF.First[I]) <= 10 && MaxChannel(P[I]) >= 40) ? 1 : 0;
+						}
+						// The figure's reach is measured outside the wall's rectangle (where its rectangle overlaps the wall's, a
+						// change may be the wall's pulse).
+						if (!bInWallRect)
+						{
+							const float Distance = DistanceFromOwn(X, Y);
+							if (Distance > GF.FarthestFromOwn)
+							{
+								GF.FarthestAt = FIntPoint(X, Y);
+								GF.FarthestFirst = GF.First[I];
+								GF.FarthestNow = P[I];
+								GF.FarthestFrame = GF.Frames;
+							}
+							GF.FarthestFromOwn = FMath::Max(GF.FarthestFromOwn, Distance);
+						}
 					}
 				}
 			}
@@ -543,6 +607,10 @@ namespace EntityTremorDebug
 		GF.RectMeans.Add(Crop.Num() > 0 ? Sum / Crop.Num() : 0.0);
 		GF.Crops.Add(MoveTemp(Crop));
 		GF.Times.Add(Now);
+		if (GF.bSaveShots && GF.Frames == GF.Wanted - 1)
+		{
+			SavePng(GF.Label + FString::Printf(TEXT("_t%.2fs_last"), Now - GF.FirstWorld), Wd, Ht, P);
+		}
 		GF.WorldSpan = Now - GF.FirstWorld;
 		++GF.Frames;
 	}
@@ -663,9 +731,11 @@ namespace EntityTremorDebug
 		int32 RPixels = 0;
 		PointRanges(RMedian, RP90, RPixels);
 		return FString::Printf(TEXT("%d frames over %.2f s; figure rect %dx%d px (own places), margin %.1f px (radius %.1f px); quarter-second pairs %d: changed pixels median %d, least %d; rect mean %.2f, largest departure %.2f levels; "
-			"lit pixels %d: level range share median %.3f, p90 %.3f; outside: largest frame step %d, steps over 3 levels %lld; changed against frame 0: %lld pixels, farthest %.1f px from the own-places rect, newly lit %lld"),
+			"lit pixels %d: level range share median %.3f, p90 %.3f; outside: largest frame step %d, steps over 3 levels %lld; changed against frame 0: %lld pixels, farthest %.1f px from the own-places rect, newly lit %lld; wall rect %dx%d px (%d,%d)-(%d,%d), %lld of its pixels changed against frame 0; figure rect grown (%d,%d)-(%d,%d); farthest at (%d,%d) frame %d: %d,%d,%d from %d,%d,%d"),
 			GF.Frames, GF.WorldSpan, GF.Own.Width(), GF.Own.Height(), GF.MarginPx, GF.RadiusPx, QPairs, QMedian, QMin, Mean, Dev, RPixels, RMedian, RP90, GF.OutsideMaxStep, GF.OutsideOver3,
-			GF.ChangedFromFirst, GF.FarthestFromOwn, GF.NewlyLit);
+			GF.ChangedFromFirst, GF.FarthestFromOwn, GF.NewlyLit, GF.WallGrown.Width(), GF.WallGrown.Height(), GF.WallGrown.Min.X, GF.WallGrown.Min.Y, GF.WallGrown.Max.X, GF.WallGrown.Max.Y,
+			GF.WallChanged, GF.Grown.Min.X, GF.Grown.Min.Y, GF.Grown.Max.X, GF.Grown.Max.Y, GF.FarthestAt.X, GF.FarthestAt.Y, GF.FarthestFrame, GF.FarthestNow.R, GF.FarthestNow.G, GF.FarthestNow.B,
+			GF.FarthestFirst.R, GF.FarthestFirst.G, GF.FarthestFirst.B);
 	}
 
 	// =====================================================================================================
@@ -677,6 +747,7 @@ namespace EntityTremorDebug
 		FPose Pose;
 		bool bSavedFound = false;
 		TOptional<FVector4f> SavedMotion;
+		TOptional<FVector2f> SavedWallPulse;
 		float SavedAlphaFloor = 0.12f;
 		bool bSavedVerify = false;
 		float SavedTrailReach = 600.f;
@@ -716,6 +787,7 @@ namespace EntityTremorDebug
 		}
 		PutResiduesBack();
 		AEntity::SetSessionFigureMotion(G.SavedMotion);
+		AEntity::SetSessionWallPulse(G.SavedWallPulse);
 		if (ULidarScanComponent* L = Lidar())
 		{
 			L->AlphaFloor = G.SavedAlphaFloor;
@@ -767,13 +839,40 @@ namespace EntityTremorDebug
 	}
 
 	/** The scene of every case: the player at the pose, the figure 6 m ahead held, the wall raised, a residue beside the figure, one scan (then wait out the lines' growth, the pulse and the cooldown). */
-	static void AddScene(TArray<FStep>& S, const FString& Label, TFunction<FVector4f()> Motion, bool bFound)
+	/** Brief 55: the figure placed, the wall raised and the residues set for a scene (before or after the Stop's first scan). */
+	static void PlaceScene()
 	{
-		S.Add(Do(Label + TEXT(": Stop"), [Motion, bFound]()
+		AEntity* E = FindEntity();
+		E->PlaceFigure(G.Pose.Figure, true);
+		E->RaiseWallsAtForTest({ G.Pose.Candidate });
+		const FVector Ahead = (G.Pose.Figure - G.Pose.Player).GetSafeNormal2D();
+		const FVector Right = FVector::CrossProduct(FVector::UpVector, Ahead);
+		PutResiduesBack();
+		for (TActorIterator<AResidue> It(W()); It; ++It)
+		{
+			G.MovedResidues.Emplace(*It, It->GetActorLocation());
+			// One beside the figure, in sight; the others out of every scan's way.
+			It->SetActorLocation(G.MovedResidues.Num() == 1 ? G.Pose.Player + Ahead * 500.f + Right * 150.f + FVector(0.f, 0.f, 60.f) : It->GetActorLocation() - FVector(0.f, 0.f, 100000.f));
+		}
+		StandOn(G.Pose.Player, E->GetFigureLocation() + FVector(0.f, 0.f, 120.f));
+	}
+
+	/**
+	 * Found: set or cleared for the scene (unset: the run's state as it is, Brief 55's case 2: marked by the Stop before).
+	 * WallPulse: the session's walls' pulse (unset: the settings'). bFirstScan (Brief 55): the scene is placed before the
+	 * Stop's automatic first scan, and that scan is the one measured.
+	 */
+	static void AddScene(TArray<FStep>& S, const FString& Label, TFunction<FVector4f()> Motion, TOptional<bool> Found, TOptional<FVector2f> WallPulse = TOptional<FVector2f>(), bool bFirstScan = false)
+	{
+		S.Add(Do(Label + TEXT(": Stop"), [Motion, Found, WallPulse]()
 		{
 			ResumeNow();
-			Run()->SetEntityFound(bFound, TEXT("tls.EntityTremorCheck"));
+			if (Found.IsSet())
+			{
+				Run()->SetEntityFound(Found.GetValue(), TEXT("tls.EntityTremorCheck"));
+			}
 			AEntity::SetSessionFigureMotion(Motion());
+			AEntity::SetSessionWallPulse(WallPulse);
 			StandOn(G.Pose.Player, G.Pose.Figure + FVector(0.f, 0.f, 120.f));
 			if (UTimeStateSubsystem* T = TS())
 			{
@@ -786,35 +885,43 @@ namespace EntityTremorDebug
 			}
 			return 0.f;
 		}));
-		S.Add(WaitFor(Label + TEXT(": Stopped, the entity manifested, the automatic scan fired"), []()
+		if (bFirstScan)
 		{
-			const AEntity* E = FindEntity();
-			const UScanDirectorComponent* D = Director();
-			return IsStopped() && E && E->IsManifested() && D && D->GetScansThisStop() >= 1;
-		}, 6.f, [Label]()
-		{
-			AEntity* E = FindEntity();
-			E->PlaceFigure(G.Pose.Figure, true);
-			E->RaiseWallsAtForTest({ G.Pose.Candidate });
-			const APawn* P = Pawn();
-			const FVector Ahead = (G.Pose.Figure - G.Pose.Player).GetSafeNormal2D();
-			const FVector Right = FVector::CrossProduct(FVector::UpVector, Ahead);
-			PutResiduesBack();
-			for (TActorIterator<AResidue> It(W()); It; ++It)
+			S.Add(WaitFor(Label + TEXT(": Stopped, the entity manifested, before the automatic scan"), []()
 			{
-				G.MovedResidues.Emplace(*It, It->GetActorLocation());
-				// One beside the figure, in sight; the others out of every scan's way.
-				It->SetActorLocation(G.MovedResidues.Num() == 1 ? G.Pose.Player + Ahead * 500.f + Right * 150.f + FVector(0.f, 0.f, 60.f) : It->GetActorLocation() - FVector(0.f, 0.f, 100000.f));
-			}
-			StandOn(G.Pose.Player, E->GetFigureLocation() + FVector(0.f, 0.f, 120.f));
-			(void)P;
-			return 0.3f;
-		}));
-		S.Add(Do(Label + TEXT(": scan"), []()
+				const AEntity* E = FindEntity();
+				return IsStopped() && E && E->IsManifested();
+			}, 6.f, [Label]()
+			{
+				const UScanDirectorComponent* D = Director();
+				Check(D && D->GetScansThisStop() == 0, FString::Printf(TEXT("%s: the scene placed before the Stop's first scan (%d scans so far)"), *Label, D ? D->GetScansThisStop() : -1));
+				PlaceScene();
+				return 0.f;
+			}));
+			S.Add(WaitFor(Label + TEXT(": the automatic first scan fired"), []()
+			{
+				const UScanDirectorComponent* D = Director();
+				return D && D->GetScansThisStop() >= 1;
+			}, 6.f, []() { return 0.3f; }));
+		}
+		else
 		{
-			Lidar()->Scan();
-			return 0.3f;
-		}));
+			S.Add(WaitFor(Label + TEXT(": Stopped, the entity manifested, the automatic scan fired"), []()
+			{
+				const AEntity* E = FindEntity();
+				const UScanDirectorComponent* D = Director();
+				return IsStopped() && E && E->IsManifested() && D && D->GetScansThisStop() >= 1;
+			}, 6.f, []()
+			{
+				PlaceScene();
+				return 0.3f;
+			}));
+			S.Add(Do(Label + TEXT(": scan"), []()
+			{
+				Lidar()->Scan();
+				return 0.3f;
+			}));
+		}
 		S.Add(Do(Label + TEXT(": scan's content"), [Label]()
 		{
 			const AEntity* E = FindEntity();
@@ -857,6 +964,8 @@ namespace EntityTremorDebug
 			}
 			G.bSavedFound = Run()->IsEntityFound();
 			G.SavedMotion = AEntity::GetSessionFigureMotion();
+			G.SavedWallPulse = AEntity::GetSessionWallPulse();
+			AEntity::SetSessionWallPulse(TOptional<FVector2f>());
 			G.SavedAlphaFloor = L->AlphaFloor;
 			G.bSavedVerify = L->bVerifyInjectedOcclusion;
 			G.SavedTrailReach = E->TrailReach;
@@ -875,12 +984,51 @@ namespace EntityTremorDebug
 			return G.Pose.bValid ? 0.f : -1.f;
 		}));
 
-		// --- 1: the settings' values, the scan's colour ---
-		AddScene(S, TEXT("1 scan's colour"), []() { return G.Config; }, false);
-		AddFrames(S, TEXT("Figure6m_ScanColour"), true, []() { return G.Config.X; });
+		// --- 1 (Brief 55): the settings' values, not marked: nothing of the entity moves ---
+		AddScene(S, TEXT("1 not marked"), []() { return G.Config; }, TOptional<bool>(false));
+		AddFrames(S, TEXT("Figure6m_NotMarked"), true, []() { return G.Config.X; });
 		S.Add(Do(TEXT("1 measure"), []()
 		{
-			Note(FString::Printf(TEXT("1 NUMBERS scan's colour, settings' values: %s"), *Describe()));
+			Note(FString::Printf(TEXT("1 NUMBERS not marked, settings' values: %s"), *Describe()));
+			int32 QMedian = 0, QMin = 0, QPairs = 0;
+			QuarterChanges(QMedian, QMin, QPairs);
+			const AEntity* E = FindEntity();
+			const FLidarSourceSettings Figure = E->GetSourceSettingsOf(false);
+			const FLidarSourceSettings Walls = E->GetSourceSettingsOf(true);
+			Check(!E->IsFound() && Figure.Color.Equals(UTheLastShiftSettings::GetScanColors().Scan) && Figure.TremorRadius == 0.f && Figure.PulseShare == 0.f && Walls.TremorRadius == 0.f && Walls.PulseShare == 0.f,
+				FString::Printf(TEXT("1: not marked, in the scan's colour, the figure's and the walls' sources ask for no motion (figure %.2f cm, %.2f; walls %.2f cm, %.2f) with the settings' values on"),
+					Figure.TremorRadius, Figure.PulseShare, Walls.TremorRadius, Walls.PulseShare));
+			Check(GF.Frames >= 100 && GF.ChangedFromFirst == 0 && QMedian == 0 && GF.OutsideOver3 == 0,
+				FString::Printf(TEXT("1: not marked, nothing of it moves: figure, trail and walls in one scan, the %d frames one within 3 levels (%lld pixels departed; a quarter of a second apart: median %d; the wall's rectangle %lld)"),
+					GF.Frames, GF.ChangedFromFirst, QMedian, GF.WallChanged));
+			// The marking: a second scan in clear sight completes the clear sighting; the Stop's end marks it.
+			Lidar()->Scan();
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("1 marked by the sighting"), []()
+		{
+			const AEntity* E = FindEntity();
+			Check(E->WasSightedThisStop() && !E->IsFound(), FString::Printf(TEXT("1: the scans of the Stop make a clear sighting (streak %d), the entity still in the scan's colour for the rest of the Stop"), E->GetSightingStreak()));
+			ResumeNow();
+			return 0.5f;
+		}));
+		S.Add(Do(TEXT("1 marked at the Resume"), []()
+		{
+			Check(Run()->IsEntityFound(), TEXT("1: the Resume marks it (URunSubsystem::IsEntityFound)"));
+			if (!Run()->IsEntityFound())
+			{
+				Run()->SetEntityFound(true, TEXT("tls.EntityTremorCheck: the marking did not happen"));
+			}
+			return 0.f;
+		}));
+
+		// --- 2 (Brief 55): marked, the first scan of the next Stop: the entity's own colour, it trembles and pulses ---
+		AddScene(S, TEXT("2 marked, first scan"), []() { return G.Config; }, TOptional<bool>(), TOptional<FVector2f>(), true);
+		AddFrames(S, TEXT("Figure6m_Marked"), true, []() { return G.Config.X; });
+		S.Add(Do(TEXT("2 measure"), []()
+		{
+			Note(FString::Printf(TEXT("2 NUMBERS marked, the first scan, settings' values: %s"), *Describe()));
+			const AEntity* E = FindEntity();
 			int32 QMedian = 0, QMin = 0, QPairs = 0;
 			QuarterChanges(QMedian, QMin, QPairs);
 			double Mean = 0.0;
@@ -891,14 +1039,32 @@ namespace EntityTremorDebug
 			G.FarthestConfig = GF.FarthestFromOwn;
 			G.QuarterConfig = QMedian;
 			G.RangeConfig = RMedian;
-			Check(QPairs > 0 && QMin > 0, FString::Printf(TEXT("1: it trembles: between frames a quarter of a second apart pixels change inside the figure's rectangle (median %d, least %d, %d pairs)"), QMedian, QMin, QPairs));
-			Check(GF.FarthestFromOwn <= GF.MarginPx, FString::Printf(TEXT("1: slightly: no pixel changes farther from the rectangle of its own places than the radius seen from there plus a point's size (%.1f px, at most %.1f)"),
+			Check(E->IsFound() && E->GetSourceSettingsOf(false).Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("2: marked, the first scan of the next Stop shows it in the entity's own colour"));
+			Check(QPairs > 0 && QMin > 0, FString::Printf(TEXT("2: it trembles: between frames a quarter of a second apart pixels change inside the figure's rectangle (median %d, least %d, %d pairs)"), QMedian, QMin, QPairs));
+			Check(GF.FarthestFromOwn <= GF.MarginPx, FString::Printf(TEXT("2: slightly: no pixel outside the wall's rectangle changes farther from the rectangle of its own places than the radius seen from there plus a point's size (%.1f px, at most %.1f)"),
 				GF.FarthestFromOwn, GF.MarginPx));
-			Check(Dev <= 5.0, FString::Printf(TEXT("1: it pulses slightly: the rectangle's mean level stays within 5 levels of its mean (%.2f, largest departure %.2f)"), Mean, Dev));
-			Check(GF.OutsideOver3 == 0, FString::Printf(TEXT("1: nothing else moves: outside the figure's rectangle, with the wall, the trail and the residue in the scan, every pixel within 3 levels frame to frame (largest step %d, %lld over 3)"),
+			Check(Dev <= 5.0, FString::Printf(TEXT("2: it pulses slightly: the rectangle's mean level stays within 5 levels of its mean (%.2f, largest departure %.2f)"), Mean, Dev));
+			Check(GF.WallGrown.Area() > 0 && GF.WallChanged > 0, FString::Printf(TEXT("2: the wall pulses: pixels of its rectangle (outside the figure's) change (%lld)"), GF.WallChanged));
+			Check(GF.OutsideOver3 == 0, FString::Printf(TEXT("2: nowhere else: outside the figure's and the wall's rectangles, with the trail and the residue in the scan, every pixel within 3 levels frame to frame (largest step %d, %lld over 3)"),
 				GF.OutsideMaxStep, GF.OutsideOver3));
 			return 0.f;
 		}));
+
+		// --- 2b (Brief 55): a run restored with the entity found: on from its first scan ---
+		AddScene(S, TEXT("2b restored, first scan"), []() { return G.Config; }, TOptional<bool>(true), TOptional<FVector2f>(), true);
+		AddFrames(S, TEXT("Restored"), false, []() { return G.Config.X; }, 60);
+		S.Add(Do(TEXT("2b measure"), []()
+		{
+			Note(FString::Printf(TEXT("2b NUMBERS restored found, the first scan: %s"), *Describe()));
+			int32 QMedian = 0, QMin = 0, QPairs = 0;
+			QuarterChanges(QMedian, QMin, QPairs);
+			Check(QMedian > 0 && GF.WallChanged > 0 && GF.OutsideOver3 == 0,
+				FString::Printf(TEXT("2b: a run restored with the entity found: at its first scan the figure trembles (a quarter of a second apart: median %d) and the wall pulses (%lld pixels), nothing else moves (%lld over 3)"),
+					QMedian, GF.WallChanged, GF.OutsideOver3));
+			return 0.f;
+		}));
+		// The pause menu's case measures the marked scene again (case 2's Stop is over): a scene of its own.
+		AddScene(S, TEXT("7 scene"), []() { return G.Config; }, TOptional<bool>(true), TOptional<FVector2f>(), false);
 
 		// --- 7: behind the pause menu ---
 		S.Add(Do(TEXT("7 the pause menu opens"), []()
@@ -927,39 +1093,22 @@ namespace EntityTremorDebug
 			return 0.f;
 		}));
 
-		// --- 2: found: the entity's own colour ---
-		AddScene(S, TEXT("2 entity's colour"), []() { return G.Config; }, true);
-		AddFrames(S, TEXT("Figure6m_EntityColour"), true, []() { return G.Config.X; });
-		S.Add(Do(TEXT("2 measure"), []()
-		{
-			Note(FString::Printf(TEXT("2 NUMBERS entity's colour, settings' values: %s"), *Describe()));
-			const AEntity* E = FindEntity();
-			int32 QMedian = 0, QMin = 0, QPairs = 0;
-			QuarterChanges(QMedian, QMin, QPairs);
-			double Mean = 0.0;
-			const double Dev = MeanDeviation(Mean);
-			Check(E->IsFound() && E->GetLidarSourceSettings_Implementation().Color.Equals(UTheLastShiftSettings::GetScanColors().Entity), TEXT("2: found, the figure takes the entity's own colour"));
-			Check(QPairs > 0 && QMin > 0 && GF.FarthestFromOwn <= GF.MarginPx, FString::Printf(TEXT("2: found, it trembles as before (a quarter of a second apart: median %d, least %d; farthest %.1f px of %.1f)"), QMedian, QMin, GF.FarthestFromOwn, GF.MarginPx));
-			Check(Dev <= 5.0, FString::Printf(TEXT("2: found, its rectangle's mean level within 5 levels of its mean (%.2f, departure %.2f)"), Mean, Dev));
-			Check(GF.OutsideOver3 == 0, FString::Printf(TEXT("2: found, nothing else moves (largest step %d, %lld over 3)"), GF.OutsideMaxStep, GF.OutsideOver3));
-			return 0.f;
-		}));
-
 		// --- 3: off is off ---
-		AddScene(S, TEXT("3 off"), []() { return FVector4f(0.f, 0.f, 0.f, 0.f); }, false);
+		// Brief 55: the cases of the values run marked (before the marking nothing moves), the walls' pulse at 0 (they measure the figure).
+		AddScene(S, TEXT("3 off"), []() { return FVector4f(0.f, 0.f, 0.f, 0.f); }, TOptional<bool>(true), FVector2f(0.f, 0.f));
 		AddFrames(S, TEXT("Off"), false, []() { return 0.f; });
 		S.Add(Do(TEXT("3 measure"), []()
 		{
 			Note(FString::Printf(TEXT("3 NUMBERS off: %s"), *Describe()));
 			Check(GF.ChangedFromFirst == 0, FString::Printf(TEXT("3: off is off: with the four values at 0 the 120 frames are one frame within 3 levels (%lld pixels departed)"), GF.ChangedFromFirst));
 			// The source asks for nothing: every point's motion uploaded is 0, so each is drawn at its own place (frames identical above).
-			Check(AEntity::GetFigureMotionNow() == FVector4f(0.f, 0.f, 0.f, 0.f) && GF.RadiusPx == 0.f,
+			Check(AEntity::GetFigureMotionNow() == FVector4f(0.f, 0.f, 0.f, 0.f) && FindEntity()->GetSourceSettingsOf(false).TremorRadius == 0.f && GF.RadiusPx == 0.f,
 				FString::Printf(TEXT("3: off: the source asks for no motion (%s), so the figure's pixels are those of its points' own places"), *MotionText(AEntity::GetFigureMotionNow())));
 			return 0.f;
 		}));
 
 		// --- 4: the values followed: radius 6 cm, pulse 0.5 ---
-		AddScene(S, TEXT("4 radius 6, pulse 0.5"), []() { return FVector4f(6.f, G.Config.Y, 0.5f, G.Config.W); }, false);
+		AddScene(S, TEXT("4 radius 6, pulse 0.5"), []() { return FVector4f(6.f, G.Config.Y, 0.5f, G.Config.W); }, TOptional<bool>(true), FVector2f(0.f, 0.f));
 		AddFrames(S, TEXT("Radius6Pulse05"), false, []() { return 6.f; });
 		S.Add(Do(TEXT("4 measure"), []()
 		{
@@ -973,7 +1122,7 @@ namespace EntityTremorDebug
 		}));
 
 		// --- 5: the pulse alone (no tremor): no point moves, single points' levels rise and fall ---
-		AddScene(S, TEXT("5 pulse only"), []() { return FVector4f(0.f, 0.f, G.Config.Z, G.Config.W); }, false);
+		AddScene(S, TEXT("5 pulse only"), []() { return FVector4f(0.f, 0.f, G.Config.Z, G.Config.W); }, TOptional<bool>(true), FVector2f(0.f, 0.f));
 		AddFrames(S, TEXT("PulseOnly"), false, []() { return 0.f; });
 		S.Add(Do(TEXT("5 measure"), []()
 		{
@@ -991,7 +1140,7 @@ namespace EntityTremorDebug
 		}));
 
 		// --- 6: the tremor alone (no pulse) ---
-		AddScene(S, TEXT("6 tremor only"), []() { return FVector4f(G.Config.X, G.Config.Y, 0.f, 0.f); }, false);
+		AddScene(S, TEXT("6 tremor only"), []() { return FVector4f(G.Config.X, G.Config.Y, 0.f, 0.f); }, TOptional<bool>(true), FVector2f(0.f, 0.f));
 		AddFrames(S, TEXT("TremorOnly"), false, []() { return G.Config.X; });
 		S.Add(Do(TEXT("6 measure"), []()
 		{
@@ -1088,12 +1237,16 @@ namespace EntityTremorDebug
 		AEntity::GetWallLookOf(Form, Thickness, Strands, Bow);
 		UE_LOG(LogTheLastShift, Log, TEXT("tls.Entity.WallLook: %s's walls: %d strands, bowed %.2f, %.1f cm either side of their line (%.1f cm wide) (%s). Ini (EntityForms.Forms, Form=%s): WallStrands=%d,WallBow=%.2f,WallThickness=%.1f"),
 			LexToString(Form), Strands, Bow, Thickness, Thickness * 2.f, AEntity::GetSessionWallLook(Form).IsSet() ? TEXT("the session's") : TEXT("the settings'"), LexToString(Form), Strands, Bow, Thickness);
+		// Brief 55: the walls' pulse once the entity is found (all forms).
+		const FVector2f Pulse = AEntity::GetWallPulseNow();
+		UE_LOG(LogTheLastShift, Log, TEXT("tls.Entity.WallLook: the walls' pulse once the entity is found: %.2f at %.2f a second (%s). Ini (EntityForms): WallPulseShare=%.2f,WallPulseRate=%.2f"),
+			Pulse.X, Pulse.Y, AEntity::GetSessionWallPulse().IsSet() ? TEXT("the session's") : TEXT("the settings'"), Pulse.X, Pulse.Y);
 	}
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GTlsEntityTremorCheckCommand(
 	TEXT("tls.EntityTremorCheck"),
-	TEXT("tls.EntityTremorCheck: Brief 47, the figure's tremor and pulse (an area map, PIE): 120 frames of one scan per case; trembles, pulses, nothing else moves, found and not, off, the values, the pause menu, the scan's counts; shots to Saved/Screenshots/Brief47."),
+	TEXT("tls.EntityTremorCheck: Brief 47 and 55, the figure's tremor and pulse (an area map, PIE): 120 frames of one scan per case; not marked nothing moves; marked (by a sighting, and restored) it trembles and pulses and the walls pulse, nothing else moves; off, the values, the pause menu, the scan's counts; shots to Saved/Screenshots/Brief55."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld*)
 	{
 		EntityTremorDebug::StartCheck();
@@ -1118,7 +1271,7 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsEntityTremorCommand(
 
 static FAutoConsoleCommandWithWorldAndArgs GTlsEntityWallLookCommand(
 	TEXT("tls.Entity.WallLook"),
-	TEXT("tls.Entity.WallLook [Thickness] [Strands] [Bow]: Brief 47, the walls' look of the session's form (its strands' half-width in cm, their count, their bow) for the session, from the next walls raised (no argument: logs it with its ini line; a value left out keeps the current one)."),
+	TEXT("tls.Entity.WallLook [Thickness] [Strands] [Bow] [PulseShare] [PulseRate]: Brief 47, the walls' look of the session's form (its strands' half-width in cm, their count, their bow) for the session, from the next walls raised; Brief 55: the walls' pulse once the entity is found (share, cycles a second), every form, from the next scan (no argument: logs them with their ini lines; a value left out keeps the current one)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld*)
 	{
 		if (Args.Num() > 0)
@@ -1132,6 +1285,13 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsEntityWallLookCommand(
 			Strands = Args.Num() > 1 ? FMath::Clamp(FCString::Atoi(*Args[1]), 1, 32) : Strands;
 			Bow = Args.Num() > 2 ? FMath::Clamp(FCString::Atof(*Args[2]), 0.f, 0.5f) : Bow;
 			AEntity::SetSessionWallLook(Form, FVector3f(Thickness, static_cast<float>(Strands), Bow));
+			if (Args.Num() > 3)
+			{
+				FVector2f Pulse = AEntity::GetWallPulseNow();
+				Pulse.X = FMath::Clamp(FCString::Atof(*Args[3]), 0.f, 1.f);
+				Pulse.Y = Args.Num() > 4 ? FMath::Clamp(FCString::Atof(*Args[4]), 0.f, 30.f) : Pulse.Y;
+				AEntity::SetSessionWallPulse(Pulse);
+			}
 		}
 		EntityTremorDebug::LogWallLook();
 	}));

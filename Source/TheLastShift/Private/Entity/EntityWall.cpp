@@ -26,6 +26,7 @@
 
 TOptional<bool> AEntity::SessionWalls;
 TOptional<int32> AEntity::SessionWallCount;
+TOptional<FVector2f> AEntity::SessionWallPulse;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // One strand
@@ -156,8 +157,9 @@ void AEntityWall::BuildPoints(int32 ScanIndex, TArray<FLidarInjectedPoint>& OutP
 			// Never out of the opening, however wide the strand.
 			UV.X = FMath::Clamp(UV.X, -HW, HW);
 			UV.Y = FMath::Clamp(UV.Y, 0.0, static_cast<double>(Height));
-			// The walls stand still: no tremor, no pulse (FLidarInjectedPoint::MotionWeight 0).
-			OutPoints.Emplace(ToWorld(UV, Rng.FRandRange(-1.f, 1.f) * Thickness), 1.f, 0.f);
+			// Brief 55: all of their source's motion (MotionWeight 1): the walls' source asks for a pulse once the entity is
+			// found, nothing before it, and never for a tremor.
+			OutPoints.Emplace(ToWorld(UV, Rng.FRandRange(-1.f, 1.f) * Thickness), 1.f, 1.f);
 		}
 	}
 }
@@ -172,6 +174,24 @@ bool AEntityWall::IsInsideOpening(const FVector& Point, float Tolerance) const
 double AEntityWall::GetSignedDistance(const FVector& Point) const
 {
 	return FVector::DotProduct(Point - Passage.Centre, Passage.Along);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// UEntityWallSource (Brief 55): the walls as a point source of their own
+// ---------------------------------------------------------------------------------------------------------------------
+
+void UEntityWallSource::GatherLidarPoints_Implementation(const FLidarScanContext& Context, TArray<FLidarInjectedPoint>& OutPoints)
+{
+	if (AEntity* E = Entity.Get())
+	{
+		E->GatherWallPoints(Context, OutPoints);
+	}
+}
+
+FLidarSourceSettings UEntityWallSource::GetLidarSourceSettings_Implementation() const
+{
+	const AEntity* E = Entity.Get();
+	return E ? E->GetSourceSettingsOf(true) : FLidarSourceSettings();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

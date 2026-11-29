@@ -8,6 +8,7 @@
 #include "LidarPointSource.h"
 #include "EntityWall.generated.h"
 
+class AEntity;
 class UBoxComponent;
 
 /** Brief 30: one strand of a wall, in the opening's plane: U across (from the centre), V up (from the floor). */
@@ -91,7 +92,8 @@ public:
 	/**
 	 * The wall's points for one scan, jittered anew for every scan (as the trail's), all inside its opening: each strand's
 	 * points spread evenly over a band round its line, up to Thickness from it on each axis of the opening's plane and up to
-	 * Thickness either side of that plane. They ask the lidar for no motion (FLidarInjectedPoint::MotionWeight 0).
+	 * Thickness either side of that plane. Brief 55: they take all of their source's motion (FLidarInjectedPoint::MotionWeight 1):
+	 * the walls' own source (UEntityWallSource) asks for a pulse once the entity is found, and never for a tremor.
 	 */
 	void BuildPoints(int32 ScanIndex, TArray<FLidarInjectedPoint>& OutPoints) const;
 
@@ -123,4 +125,27 @@ private:
 	int32 PointCount = 0;
 	bool bStrategic = false;
 	TArray<FEntityWallStrand> Strands;
+};
+
+/**
+ * Brief 55: the entity's walls as a point source of their own, so that they can ask the lidar for a pulse of their own (the
+ * walls' values, EntityForms.WallPulseShare and WallPulseRate) and no tremor, while the figure asks for its own. Registered
+ * through the scan director right after the entity and at its priority (ties keep the registration order), so the cap still
+ * keeps the figure first, then the trail, then the walls, then the residues. Its points are AEntity::GatherWallPoints'
+ * (every standing wall of the Stop), its settings AEntity::GetSourceSettingsOf(true): the entity's colour and fade.
+ */
+UCLASS(Transient)
+class THELASTSHIFT_API UEntityWallSource : public UObject, public ILidarPointSource
+{
+	GENERATED_BODY()
+
+public:
+	void SetEntity(AEntity* InEntity) { Entity = InEntity; }
+	AEntity* GetEntity() const { return Entity.Get(); }
+
+	virtual void GatherLidarPoints_Implementation(const FLidarScanContext& Context, TArray<FLidarInjectedPoint>& OutPoints) override;
+	virtual FLidarSourceSettings GetLidarSourceSettings_Implementation() const override;
+
+private:
+	TWeakObjectPtr<AEntity> Entity;
 };

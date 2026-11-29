@@ -356,14 +356,36 @@ public:
 	// --- The figure's tremor and pulse (Brief 47) ---
 
 	/**
-	 * The figure's motion the next scan asks the lidar for: X tremor radius (cm), Y tremor rate, Z pulse share, W pulse rate
-	 * (cycles a second): the session's values (tls.Entity.Tremor, tests) or EntityForms'. The trail and the walls stand still.
+	 * The figure's motion once the entity is found: X tremor radius (cm), Y tremor rate, Z pulse share, W pulse rate (cycles a
+	 * second): the session's values (tls.Entity.Tremor, tests) or EntityForms'. Brief 55: what a scan asks for is this once the
+	 * entity is found and nothing before (GetSourceSettingsOf). The trail stands still.
 	 */
 	static FVector4f GetFigureMotionNow();
 
 	/** The session's tremor and pulse for every entity (tls.Entity.Tremor, tests); unset = EntityForms' values. */
 	static void SetSessionFigureMotion(TOptional<FVector4f> Motion);
 	static TOptional<FVector4f> GetSessionFigureMotion();
+
+	/**
+	 * Brief 55: the walls' pulse once the entity is found: X pulse share, Y pulse rate (cycles a second): the session's values
+	 * (tls.Entity.WallLook, tests) or EntityForms' WallPulseShare and WallPulseRate. The walls never tremble.
+	 */
+	static FVector2f GetWallPulseNow();
+
+	/** The session's wall pulse for every entity (tls.Entity.WallLook, tests); unset = EntityForms' values. */
+	static void SetSessionWallPulse(TOptional<FVector2f> Pulse);
+	static TOptional<FVector2f> GetSessionWallPulse();
+
+	/**
+	 * Brief 55: the settings of one of the entity's two point sources (its own, bWalls false; its walls', UEntityWallSource,
+	 * bWalls true), the one place where the marking is read for its points: the colour (ScanColors.Scan until the entity is
+	 * found, ScanColors.Entity after) and the motion (none until it is found; after it the figure's tremor and pulse, or the
+	 * walls' pulse), both from IsFound at the scan, so from the same scan.
+	 */
+	FLidarSourceSettings GetSourceSettingsOf(bool bWalls) const;
+
+	/** Brief 55: the walls' own point source, registered right after the entity at its priority (null before it is bound). */
+	UEntityWallSource* GetWallSource() const { return WallSource; }
 
 	// --- Walls (Brief 30) ---
 
@@ -388,7 +410,7 @@ public:
 	/** What the last choice of walls did. */
 	const FEntityWallReport& GetLastWallReport() const { return LastWallReport; }
 
-	/** Wall points returned by the last GatherLidarPoints (before the lidar's occlusion). */
+	/** Wall points returned by the walls' source's last GatherLidarPoints (before the lidar's occlusion). */
 	UFUNCTION(BlueprintPure, Category = "Entity|Walls")
 	int32 GetLastGatheredWallPoints() const { return LastGatheredWallPoints; }
 
@@ -665,9 +687,14 @@ private:
 	void RefreshWallCandidates();
 	AEntityWall* SpawnWall(int32 Candidate, bool bStrategic);
 	void GatherWallPoints(const FLidarScanContext& Context, TArray<FLidarInjectedPoint>& OutPoints);
+	friend class UEntityWallSource;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AEntityWall>> Walls;
+
+	/** Brief 55: the walls' own point source (their pulse is not the figure's motion). */
+	UPROPERTY(Transient)
+	TObjectPtr<UEntityWallSource> WallSource;
 
 	TArray<FEntityWallCandidate> WallCandidates;
 	int64 WallCandidatesLayout = 0;
@@ -684,6 +711,7 @@ private:
 
 	static TOptional<bool> SessionWalls;
 	static TOptional<int32> SessionWallCount;
+	static TOptional<FVector2f> SessionWallPulse;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTimeStateSubsystem> TimeState;

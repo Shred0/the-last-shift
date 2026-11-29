@@ -50,8 +50,9 @@ struct THELASTSHIFT_API FActTuning
 	int32 WallCount = 2;
 
 	/**
-	 * Brief 30: points of each wall in a scan. The figure, the trail, the area's residues and WallCount walls together stay
-	 * under the lidar's cap on injected points in a scan (4096); lower this, never the figure's points, where they do not.
+	 * Brief 30: points of each wall in a scan. The figure, the full trail, every residue of the area and WallCount walls
+	 * together stay under the lidar's cap on injected points in a scan (4096) with 20 to spare; lower this, never the figure's
+	 * points, where they do not. Brief 55: 500 in acts 1, 3 and 4, the most that fits (253) in act 2.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Act", meta = (ClampMin = "10", ClampMax = "1000"))
 	int32 WallPoints = 250;
@@ -140,7 +141,8 @@ struct THELASTSHIFT_API FEntityForms
 
 	/**
 	 * Brief 47: the figure's points tremble about their own places, never farther than this, while their scan shows them,
-	 * in every area and with every form, before the entity is found and after. Its trail and its walls stand still. 0 = off.
+	 * in every area and with every form, once the entity is found (Brief 55: before it, nothing of the entity moves; the
+	 * marking is read where its colour is, AEntity::GetSourceSettingsOf). Its trail never moves; its walls only pulse. 0 = off.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "50.0", Units = "cm"))
 	float FigureTremorRadiusCm = 0.f;
@@ -156,6 +158,18 @@ struct THELASTSHIFT_API FEntityForms
 	/** Cycles a second of the figure's pulse. 0 = off. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "30.0"))
 	float FigurePulseRate = 0.f;
+
+	/**
+	 * Brief 55: the walls' points' intensity rises and falls by this share about its own level, once the entity is found (before
+	 * it the walls stand still, as the structure does), each point on its own phase (the lidar's pulse). They never tremble.
+	 * 0 = off.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float WallPulseShare = 0.f;
+
+	/** Cycles a second of the walls' pulse. 0 = off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float WallPulseRate = 0.f;
 
 	/** One entry for each modelled form (Procedural has no entry). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity")
@@ -1019,7 +1033,8 @@ struct THELASTSHIFT_API FGameAudio
 	FGameSoundSlot Interruption;
 
 	/**
-	 * Brief 36B: the battery's hall's hum, the one ambience of the game: one looping sound from the battery, in Normal time
+	 * Brief 36B: the battery's hall's hum, one of the game's two ambiences (the other: the open spaces' creaks, Brief 54): one
+	 * looping sound from the battery, in Normal time
 	 * only, its volume and pitch following the run's battery (the Hum values below) and each aftermath of the choice.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
