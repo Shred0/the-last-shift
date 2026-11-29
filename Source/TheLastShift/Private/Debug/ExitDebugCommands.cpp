@@ -28,7 +28,16 @@
 #include "Engine/Light.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Entity/Entity.h"
 #include "Entity/EntityFigureShape.h"
+#include "Framework/StdPlayerController.h"
+#include "ImageUtils.h"
+#include "LidarScanComponent.h"
+#include "Misc/FileHelper.h"
+#include "Run/RunActListWidget.h"
+#include "Run/TextChannelWidget.h"
+#include "TextChannel/TextChannelComponent.h"
+#include "Widgets/SWindow.h"
 #include "EngineUtils.h"
 #include "Flow/StdFlowSubsystem.h"
 #include "GameFramework/Character.h"
@@ -36,6 +45,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Look/LightFixture.h"
+#include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Prologue/PrologueHatch.h"
@@ -51,6 +61,7 @@
 #include "UI/InteractPromptWidget.h"
 #include "UObject/UObjectIterator.h"
 #include "UnrealClient.h"
+#include "HAL/FileManager.h"
 
 #if !UE_BUILD_SHIPPING
 
@@ -1212,6 +1223,8 @@ namespace ExitDebug
 		}
 	}
 
+	static void HoldSample();
+
 	static bool TickRun(float)
 	{
 		if (!GRun.bRunning)
@@ -1223,6 +1236,7 @@ namespace ExitDebug
 			if (APawn* P = Pawn()) { P->AddMovementInput(G.Corridor.Dir, 1.f); }
 			++G.WalkTicks;
 		}
+		HoldSample();
 		const double Now = FPlatformTime::Seconds();
 		if (Now < GRun.WaitUntil)
 		{
@@ -1455,6 +1469,820 @@ namespace ExitDebug
 		}));
 	}
 
+	// =====================================================================================================
+	// Brief 58: an exit is held while the text channel has something still to say
+	// =====================================================================================================
+
+	/** One shot of the blink: the blink's clock when it was captured, the frame line's level, the glyphs' pixels changed. */
+	struct FBlinkShot
+	{
+		double Clock = -1.0;
+		bool bBlinking = false;
+		float FrameLevel = 0.f;
+		float InteriorMax = 0.f;
+		int32 InteriorChanged = 0;
+		int32 InteriorLit = 0;
+		bool bAlone = false;
+	};
+
+	/** The hold's cases: the walk's track, the release's frames, the blink's shots. */
+	struct FHold
+	{
+		bool bSampling = false;
+		FVector Start = FVector::ZeroVector;
+		float MaxLift = 0.f;
+		float MaxSide = 0.f;
+		float MaxFront = -1.e9f;
+		bool bEverInBox = false;
+		int32 RequestsAtStart = 0;
+		int32 BlinksAtStart = 0;
+		bool bBusyAtContact = false;
+		bool bTypedOutAtContact = false;
+		bool bCurrentAtContact = false;
+		int32 QueuedAtContact = 0;
+		bool bContactSeen = false;
+		// The release.
+		bool bWatchRelease = false;
+		uint64 FirstFreeFrame = 0;
+		uint64 WallDownFrame = 0;
+		uint64 FirstRequestFrame = 0;
+		// The blink's shots.
+		bool bShooting = false;
+		bool bShotPending = false;
+		bool bOneShot = false;
+		bool bShootOnContact = false;
+		FString ShotLabel;
+		TArray<FBlinkShot> Shots;
+		TArray<FColor> FirstInterior;
+		bool bSavedBright = false;
+		bool bSavedNormal = false;
+		double BlinkStartReal = -1.0;
+		double BlinkEndReal = -1.0;
+		/** The longest frame of the game while the series was shot (the blink is judged within a frame). */
+		double MaxFrameDelta = 0.0;
+		uint64 BlinkEndFrame = 0;
+		uint64 FrameHiddenFrame = 0;
+		// The saved channel timings and the scans' depths.
+		float SavedHold = 2.5f;
+		float SavedGap = 0.8f;
+		TArray<float> DepthUp;
+		TArray<float> DepthDown;
+		int32 DepthW = 0;
+		int32 DepthH = 0;
+		double SavedBattery = 1.0;
+		double SavedHome = 0.0;
+		/** The entity held dormant for the hold's cases (their Stops would add up), its threshold given back after. */
+		TWeakObjectPtr<AEntity> Entity;
+		float SavedThreshold = 18.f;
+	};
+	static FHold GH;
+	static FDelegateHandle GHoldShotHandle;
+
+	static UTextChannelComponent* Channel() { APawn* P = Pawn(); return P ? P->FindComponentByClass<UTextChannelComponent>() : nullptr; }
+
+	static UTextChannelWidget* ChannelWidget()
+	{
+		const UWorld* World = W();
+		for (TObjectIterator<UTextChannelWidget> It; It; ++It)
+		{
+			if (It->GetWorld() == World && It->IsInViewport())
+			{
+				return *It;
+			}
+		}
+		return nullptr;
+	}
+
+	static ULidarScanComponent* Lidar() { APawn* P = Pawn(); return P ? P->FindComponentByClass<ULidarScanComponent>() : nullptr; }
+
+	static void HoldOn(bool bOn)
+	{
+		if (URunSubsystem* Run = URunSubsystem::Get(W()))
+		{
+			Run->SetExitHoldAndHintsOff(!bOn, bOn ? TEXT("tls.ExitCheck: on for its hold cases") : TEXT("tls.ExitCheck: off again after its hold cases"));
+		}
+	}
+
+	/** A neutral fixture text of the home AI's voice, of at least Chars characters (no row: no narrative table). */
+	static void SayFixture(int32 Chars, const TCHAR* Name)
+	{
+		UTextChannelComponent* C = Channel();
+		if (!C)
+		{
+			return;
+		}
+		FString Text = TEXT("Fixture line for the exit's hold.");
+		while (Text.Len() < Chars)
+		{
+			Text += TEXT(" The exit waits while this line is said.");
+		}
+		FTextChannelContext Context;
+		Context.BatteryFraction = 1.0;
+		C->PushText(Text, Context, FName(Name));
+	}
+
+	/** The along-corridor position of the hold wall's near face (where the pawn's front stops), from the exit's own box. */
+	static float WallFaceAlong()
+	{
+		const AAreaExit* E = Exit();
+		if (!E)
+		{
+			return 0.f;
+		}
+		const FVector Ext = E->GetVolume()->GetUnscaledBoxExtent();
+		const float Center = static_cast<float>(FVector::DotProduct(E->GetActorLocation() - G.Corridor.Mouth, G.Corridor.Dir));
+		return Center - Ext.X - AAreaExit::HoldWallGap - 2.f * AAreaExit::HoldWallHalfDepth;
+	}
+
+	static float PawnRadius()
+	{
+		const APawn* P = Pawn();
+		const UCapsuleComponent* Cap = P ? P->FindComponentByClass<UCapsuleComponent>() : nullptr;
+		return Cap ? Cap->GetScaledCapsuleRadius() : 34.f;
+	}
+
+	/** The pawn's front (its capsule's edge toward the exit), along the corridor. */
+	static float PawnFrontAlong()
+	{
+		const APawn* P = Pawn();
+		return P ? static_cast<float>(FVector::DotProduct(P->GetActorLocation() - G.Corridor.Mouth, G.Corridor.Dir)) + PawnRadius() : -1.e9f;
+	}
+
+	/** Stands the player Gap cm (its front) before the hold wall's near face, looking down the corridor. */
+	static void StandBeforeWall(float Gap)
+	{
+		const FCorridor& C = G.Corridor;
+		const float Along = WallFaceAlong() - Gap - PawnRadius();
+		StandAt(C.Mouth + C.Dir * Along, C.Mouth + C.Dir * (C.Length + 5000.f) + FVector(0, 0, EyeAboveFloor()), C.Mouth.Z);
+	}
+
+	static void BeginWalkTrack()
+	{
+		const APawn* P = Pawn();
+		const AAreaExit* E = Exit();
+		GH.bSampling = true;
+		GH.Start = P ? P->GetActorLocation() : FVector::ZeroVector;
+		GH.MaxLift = GH.MaxSide = 0.f;
+		GH.MaxFront = -1.e9f;
+		GH.bEverInBox = false;
+		GH.RequestsAtStart = E ? E->TestTravelRequests : 0;
+		GH.BlinksAtStart = E ? E->GetHoldBlinkRequests() : 0;
+		GH.bContactSeen = false;
+		G.bWalking = true;
+		G.WalkTicks = 0;
+	}
+
+	// --- The shots of the blink (the game's viewport with its UI) ---
+
+	static FBox2D FrameRectInShot(int32 Width)
+	{
+		const UTextChannelWidget* Widget = ChannelWidget();
+		FBox2D Rect = Widget ? Widget->GetFrameRect() : FBox2D(ForceInit);
+		if (!Rect.bIsValid || !GEngine || !GEngine->GameViewport)
+		{
+			return FBox2D(ForceInit);
+		}
+		// The shot is the game's window (its title bar included, as TextChannelTest's shots are): its origin is the window's.
+		const TSharedPtr<SWindow> Window = GEngine->GameViewport->GetWindow();
+		if (!Window.IsValid())
+		{
+			return FBox2D(ForceInit);
+		}
+		const FVector2D Origin = Window->GetPositionInScreen();
+		const double Scale = Window->GetSizeInScreen().X > 0.0 ? Width / Window->GetSizeInScreen().X : 1.0;
+		return FBox2D((Rect.Min - Origin) * Scale, (Rect.Max - Origin) * Scale);
+	}
+
+	static float Level(const FColor& C) { return static_cast<float>(FMath::Max3(C.R, C.G, C.B)); }
+
+	static void HandleHoldShot(int32 Width, int32 Height, const TArray<FColor>& Pixels)
+	{
+		UGameViewportClient::OnScreenshotCaptured().Remove(GHoldShotHandle);
+		GHoldShotHandle.Reset();
+		GH.bShotPending = false;
+		const UTextChannelComponent* C = Channel();
+		const UTextChannelWidget* Widget = ChannelWidget();
+		FBlinkShot Shot;
+		Shot.Clock = C ? C->GetFrameBlinkSeconds() : -1.0;
+		Shot.bBlinking = C && C->IsFrameBlinking();
+		Shot.bAlone = Widget && Widget->IsShowingFrameAlone();
+		const FBox2D Rect = FrameRectInShot(Width);
+		if (Rect.bIsValid && Pixels.Num() >= Width * Height)
+		{
+			// The frame line: the box's top edge, two rows, from 16 px in to short of the cut corner; each column's brightest of
+			// the two rows; their median.
+			const int32 Y0 = FMath::Clamp(FMath::FloorToInt32(Rect.Min.Y), 0, Height - 2);
+			const int32 X0 = FMath::Clamp(FMath::CeilToInt32(Rect.Min.X) + 16, 0, Width - 1);
+			const int32 X1 = FMath::Clamp(FMath::FloorToInt32(Rect.Max.X) - 40, 0, Width - 1);
+			// The row of the line: of the rows from 2 above the box's top to 3 below it, the one whose median is the highest.
+			for (int32 Y = FMath::Max(0, Y0 - 2); Y <= FMath::Min(Height - 1, Y0 + 3); ++Y)
+			{
+				TArray<float> Columns;
+				for (int32 X = X0; X < X1; ++X)
+				{
+					Columns.Add(Level(Pixels[Y * Width + X]));
+				}
+				Columns.Sort();
+				Shot.FrameLevel = FMath::Max(Shot.FrameLevel, Columns.Num() > 0 ? Columns[Columns.Num() / 2] : 0.f);
+			}
+			// The glyphs: the box's inside, 8 px in from each edge, against the first shot of the series.
+			const int32 IX0 = FMath::Clamp(FMath::CeilToInt32(Rect.Min.X) + 8, 0, Width - 1);
+			const int32 IX1 = FMath::Clamp(FMath::FloorToInt32(Rect.Max.X) - 8, 0, Width - 1);
+			const int32 IY0 = FMath::Clamp(FMath::CeilToInt32(Rect.Min.Y) + 8, 0, Height - 1);
+			const int32 IY1 = FMath::Clamp(FMath::FloorToInt32(Rect.Max.Y) - 8, 0, Height - 1);
+			TArray<FColor> Interior;
+			for (int32 Y = IY0; Y < IY1; ++Y)
+			{
+				for (int32 X = IX0; X < IX1; ++X)
+				{
+					const FColor& P = Pixels[Y * Width + X];
+					Interior.Add(P);
+					Shot.InteriorMax = FMath::Max(Shot.InteriorMax, Level(P));
+					Shot.InteriorLit += Level(P) > 100.f ? 1 : 0;
+				}
+			}
+			// The reference: the first shot 0.1 s into the blink (the pawn has come to rest against the wall); earlier shots are
+			// not compared.
+			if (Shot.Clock < 0.1)
+			{
+			}
+			else if (GH.FirstInterior.Num() == 0)
+			{
+				GH.FirstInterior = Interior;
+			}
+			else if (GH.FirstInterior.Num() == Interior.Num())
+			{
+				for (int32 I = 0; I < Interior.Num(); ++I)
+				{
+					const FColor& A = Interior[I];
+					const FColor& B = GH.FirstInterior[I];
+					Shot.InteriorChanged += FMath::Max3(FMath::Abs(A.R - B.R), FMath::Abs(A.G - B.G), FMath::Abs(A.B - B.B)) > 3 ? 1 : 0;
+				}
+			}
+			else
+			{
+				Shot.InteriorChanged = Interior.Num();
+			}
+		}
+		// Two shots of the series saved: one bright, one in the frame's own colour (and the one of a single shot).
+		const bool bBright = C && C->IsFrameBright();
+		const bool bSave = GH.bOneShot || (bBright && !GH.bSavedBright) || (!bBright && Shot.bBlinking && !GH.bSavedNormal);
+		if (bSave)
+		{
+			GH.bSavedBright |= bBright && !GH.bOneShot;
+			GH.bSavedNormal |= !bBright && !GH.bOneShot;
+			TArray64<uint8> Png;
+			FImageUtils::PNGCompressImageArray(Width, Height, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
+			const FString Name = GH.bOneShot ? GH.ShotLabel : GH.ShotLabel + (bBright ? TEXT("_Bright") : TEXT("_Normal"));
+			const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief58"), Name + TEXT(".png")));
+			IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+			FFileHelper::SaveArrayToFile(Png, *Path);
+		}
+		GH.Shots.Add(Shot);
+		if (GH.bOneShot)
+		{
+			GH.bShooting = false;
+		}
+	}
+
+	static void RequestHoldShot()
+	{
+		if (GH.bShotPending)
+		{
+			return;
+		}
+		GH.bShotPending = true;
+		if (!GHoldShotHandle.IsValid())
+		{
+			GHoldShotHandle = UGameViewportClient::OnScreenshotCaptured().AddStatic(&HandleHoldShot);
+		}
+		FScreenshotRequest::RequestScreenshot(FString(), true, false);
+	}
+
+	static void BeginShots(const FString& Label, bool bOne)
+	{
+		GH.Shots.Reset();
+		GH.FirstInterior.Reset();
+		GH.bSavedBright = GH.bSavedNormal = false;
+		GH.ShotLabel = Label;
+		GH.bOneShot = bOne;
+		GH.bShooting = true;
+		GH.BlinkStartReal = GH.BlinkEndReal = -1.0;
+		GH.BlinkEndFrame = GH.FrameHiddenFrame = 0;
+		GH.MaxFrameDelta = 0.0;
+	}
+
+	/** Every frame (the runner's tick): the walk's track, the contact, the release's frames, the blink's end and shots. */
+	static void HoldSample()
+	{
+		const APawn* P = Pawn();
+		const AAreaExit* E = Exit();
+		const UTextChannelComponent* C = Channel();
+		if (GH.bSampling && P && E)
+		{
+			const FVector D = P->GetActorLocation() - GH.Start;
+			const FVector Right = FVector::CrossProduct(FVector::UpVector, G.Corridor.Dir).GetSafeNormal();
+			GH.MaxLift = FMath::Max(GH.MaxLift, static_cast<float>(FMath::Abs(D.Z)));
+			GH.MaxSide = FMath::Max(GH.MaxSide, static_cast<float>(FMath::Abs(FVector::DotProduct(D, Right))));
+			GH.MaxFront = FMath::Max(GH.MaxFront, PawnFrontAlong());
+			GH.bEverInBox |= E->GetVolume()->IsOverlappingActor(P);
+			if (!GH.bContactSeen && E->GetHoldBlinkRequests() > GH.BlinksAtStart && C)
+			{
+				GH.bContactSeen = true;
+				GH.bBusyAtContact = C->IsBusy();
+				GH.bTypedOutAtContact = C->IsCurrentTypedOut();
+				GH.bCurrentAtContact = !C->GetCurrentRowName().IsNone();
+				GH.QueuedAtContact = C->GetQueuedCount();
+				if (GH.bShootOnContact)
+				{
+					GH.bShootOnContact = false;
+					BeginShots(GH.ShotLabel, false);
+				}
+			}
+		}
+		if (GH.bWatchRelease && E && C)
+		{
+			if (GH.FirstFreeFrame == 0 && !C->IsBusy())
+			{
+				GH.FirstFreeFrame = GFrameCounter;
+			}
+			if (GH.WallDownFrame == 0 && !E->IsHoldWallUp())
+			{
+				GH.WallDownFrame = GFrameCounter;
+			}
+			if (GH.FirstRequestFrame == 0 && E->TestTravelRequests > GH.RequestsAtStart)
+			{
+				GH.FirstRequestFrame = GFrameCounter;
+			}
+		}
+		if (C)
+		{
+			if (C->IsFrameBlinking() && GH.BlinkStartReal < 0.0)
+			{
+				GH.BlinkStartReal = FPlatformTime::Seconds() - FMath::Max(C->GetFrameBlinkSeconds(), 0.0);
+			}
+			if (!C->IsFrameBlinking() && GH.BlinkStartReal >= 0.0 && GH.BlinkEndReal < 0.0)
+			{
+				GH.BlinkEndReal = FPlatformTime::Seconds();
+				GH.BlinkEndFrame = GFrameCounter;
+			}
+		}
+		if (const UTextChannelWidget* Widget = ChannelWidget(); Widget && GH.BlinkEndFrame != 0 && GH.FrameHiddenFrame == 0 && !Widget->IsFrameShown())
+		{
+			GH.FrameHiddenFrame = GFrameCounter;
+		}
+		if (GH.bShooting)
+		{
+			GH.MaxFrameDelta = FMath::Max(GH.MaxFrameDelta, FApp::GetDeltaTime());
+			RequestHoldShot();
+			// The series runs a little past the blink's end.
+			if (!GH.bOneShot && GH.BlinkEndReal > 0.0 && FPlatformTime::Seconds() - GH.BlinkEndReal > 0.3)
+			{
+				GH.bShooting = false;
+			}
+		}
+	}
+
+	/** Judges a walk at the held exit: stopped before its box, at the wall, not lifted or turned aside, no travel asked. */
+	static void JudgeHeldWalk(const FString& L)
+	{
+		G.bWalking = false;
+		GH.bSampling = false;
+		const AAreaExit* E = Exit();
+		const float Face = WallFaceAlong();
+		const int32 Asked = E ? E->TestTravelRequests - GH.RequestsAtStart : -1;
+		Check(E && E->IsHoldWallUp() && !GH.bEverInBox && GH.MaxFront <= Face + 1.f && GH.MaxFront >= Face - 10.f,
+			FString::Printf(TEXT("%s: the pawn walked at the exit is stopped before its box, at the wall (its front at most %.1f cm past the wall's face, within 10 cm of it; in the box: %s)"),
+				*L, GH.MaxFront - Face, GH.bEverInBox ? TEXT("yes") : TEXT("no")));
+		Check(Asked == 0 && E && !E->HasTriggered(), FString::Printf(TEXT("%s: no travel asked (%d)"), *L, Asked));
+		Check(GH.MaxLift <= 1.f && GH.MaxSide <= 1.f, FString::Printf(TEXT("%s: not lifted (%.2f cm) or turned aside (%.2f cm)"), *L, GH.MaxLift, GH.MaxSide));
+	}
+
+	static void AddHoldSteps(TArray<FStep>& S)
+	{
+		S.Add(Do(TEXT("hold: on for its cases"), []()
+		{
+			if (IsStopped()) { TS()->Toggle(); }
+			HoldOn(true);
+			GH = FHold();
+			if (UTextChannelComponent* C = Channel())
+			{
+				GH.SavedHold = C->HoldSeconds;
+				GH.SavedGap = C->GapSeconds;
+				C->ClearAll();
+			}
+			if (AAreaExit* E = Exit()) { E->bTestHoldTravel = true; E->TestTravelRequests = 0; }
+			for (TActorIterator<AEntity> It(W()); It; ++It)
+			{
+				GH.Entity = *It;
+				GH.SavedThreshold = It->AwakenThresholdSeconds;
+				It->AwakenThresholdSeconds = 100000.f;
+				Note(FString::Printf(TEXT("hold: the entity %s, held dormant for these cases"), It->GetState() == EEntityState::Dormant ? TEXT("dormant") : TEXT("AWAKE")));
+				break;
+			}
+			Check(MutableSettings()->bExitHold && !URunSubsystem::AreExitHoldAndHintsOffFor(W()) && Channel() && Exit(),
+				TEXT("hold: the settings' bExitHold on and the tests' switch on for these cases"));
+			return 0.2f;
+		}));
+
+		// --- A message being typed ---
+		S.Add(Do(TEXT("hold, typed: a long line on the channel, 2.5 m before the wall"), []()
+		{
+			const UTextChannelComponent* C = Channel();
+			const int32 Chars = FMath::Max(300, FMath::CeilToInt32(C ? C->GetCharsPerSecond(1.0) * 6.f : 300.f));
+			SayFixture(Chars, TEXT("Fx_ExitHold_Typed"));
+			StandBeforeWall(250.f);
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("hold, typed: walk at the exit"), []()
+		{
+			Check(Exit() && Exit()->IsHoldWallUp() && Exit()->IsHeldByLines(), TEXT("hold, typed: the wall is up while the channel types"));
+			BeginWalkTrack();
+			return 2.0f;
+		}));
+		S.Add(Do(TEXT("hold, typed: judged"), []()
+		{
+			Check(GH.bContactSeen && GH.bBusyAtContact && GH.bCurrentAtContact && !GH.bTypedOutAtContact,
+				FString::Printf(TEXT("hold, typed: the wall walked into while a row is being typed (contact %d, busy %d, typed out %d)"), GH.bContactSeen ? 1 : 0, GH.bBusyAtContact ? 1 : 0, GH.bTypedOutAtContact ? 1 : 0));
+			JudgeHeldWalk(TEXT("hold, typed"));
+			return 0.f;
+		}));
+
+		// --- A message held ---
+		S.Add(Do(TEXT("hold, held: a short line held long, 2.5 m before the wall"), []()
+		{
+			UTextChannelComponent* C = Channel();
+			C->ClearAll();
+			C->HoldSeconds = 30.f;
+			SayFixture(40, TEXT("Fx_ExitHold_Held"));
+			StandBeforeWall(250.f);
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, held: the line typed out"), []() { const UTextChannelComponent* C = Channel(); return C && C->IsCurrentTypedOut(); }, 8.f, []() { return 0.3f; }));
+		S.Add(Do(TEXT("hold, held: walk at the exit, the blink shot every frame"), []()
+		{
+			BeginWalkTrack();
+			// The series starts at the contact: the pawn then stands still at the wall, so the glyphs' pixels can be compared.
+			GH.ShotLabel = TEXT("Blink_Held");
+			GH.bShootOnContact = true;
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, held: the blink's series ends"), []() { return GH.bContactSeen && !GH.bShootOnContact && !GH.bShooting && !GH.bShotPending; }, 6.f, []()
+		{
+			const UTheLastShiftSettings* Set = UTheLastShiftSettings::Get();
+			const double Seconds = Set->GetExitHoldBlinkSeconds();
+			const double Rate = Set->GetExitHoldBlinksPerSecond();
+			Check(GH.bContactSeen && GH.bTypedOutAtContact, FString::Printf(TEXT("hold, held: the wall walked into while a row is held (typed out %d)"), GH.bTypedOutAtContact ? 1 : 0));
+			JudgeHeldWalk(TEXT("hold, held"));
+			const AAreaExit* E = Exit();
+			Check(E && E->GetHoldBlinkRequests() - GH.BlinksAtStart == 1, FString::Printf(TEXT("hold, held: walking into the wall starts the blink once (%d), pressing on it starts nothing more"),
+				E ? E->GetHoldBlinkRequests() - GH.BlinksAtStart : -1));
+			// The shots taken while it blinked: two levels, bright on the blink's own clock, the glyphs unchanged.
+			TArray<float> BrightLevels, NormalLevels;
+			int32 Changed = 0, MaxChanged = 0, Lit = 0, Runs = 0;
+			double MaxGap = 0.0, PrevClock = -1.0;
+			bool bPrevBright = false;
+			for (const FBlinkShot& Shot : GH.Shots)
+			{
+				if (!Shot.bBlinking || Shot.Clock < 0.0)
+				{
+					continue;
+				}
+				if (PrevClock >= 0.0) { MaxGap = FMath::Max(MaxGap, Shot.Clock - PrevClock); }
+				PrevClock = Shot.Clock;
+			}
+			// Within a frame: the game's longest frame while the series was shot (the shots themselves come every few frames).
+			const double Frame = FMath::Max(GH.MaxFrameDelta, 1.0 / 120.0);
+			for (const FBlinkShot& Shot : GH.Shots)
+			{
+				if (!Shot.bBlinking || Shot.Clock < 0.0)
+				{
+					continue;
+				}
+				// The levels, sorted by the half of the blink the shot's clock is in (their medians: a shot a frame off an edge
+				// does not move them).
+				const bool bWantBright = FMath::Frac(Shot.Clock * Rate) < 0.5;
+				(bWantBright ? BrightLevels : NormalLevels).Add(Shot.FrameLevel);
+				Lit = FMath::Max(Lit, Shot.InteriorLit);
+				MaxChanged = FMath::Max(MaxChanged, Shot.InteriorChanged);
+				Changed += Shot.InteriorChanged > 0 ? 1 : 0;
+			}
+			auto Median = [](TArray<float> V) { V.Sort(); return V.Num() ? V[V.Num() / 2] : 0.f; };
+			const float Bright = Median(BrightLevels);
+			const float Normal = Median(NormalLevels);
+			// Bright runs in shot order: each one a blink.
+			for (const FBlinkShot& Shot : GH.Shots)
+			{
+				if (!Shot.bBlinking) { continue; }
+				const bool bB = Shot.FrameLevel > 0.5f * (Bright + Normal);
+				Runs += bB && !bPrevBright ? 1 : 0;
+				bPrevBright = bB;
+			}
+			const int32 WantRuns = FMath::RoundToInt32(Seconds * Rate);
+			// The changes seen between two shots in a row (the shots come about one long frame apart while they are taken):
+			// each must be an edge of the blink's own clock (a bright half begins at k / Rate, ends half a period later) that
+			// lies within the frame in which it was seen, from the earlier shot's clock less a frame to the later one's.
+			const double HalfPeriod = 0.5 / Rate;
+			int32 Changes = 0, OffClock = 0;
+			double WorstOff = 0.0;
+			TSet<int32> Edges;
+			bool bHave = false, bPrevShotBright = false;
+			double PrevShotClock = 0.0;
+			for (const FBlinkShot& Shot : GH.Shots)
+			{
+				if (!Shot.bBlinking || Shot.Clock < 0.0)
+				{
+					continue;
+				}
+				const bool bB = Shot.FrameLevel > 0.5f * (Bright + Normal);
+				if (bHave && bB != bPrevShotBright)
+				{
+					++Changes;
+					const int32 K = FMath::RoundToInt32(0.5 * (PrevShotClock + Shot.Clock) / HalfPeriod);
+					const double Edge = K * HalfPeriod;
+					// An odd edge ends a bright half, an even one begins it.
+					const bool bRightWay = (K % 2 == 1) == !bB;
+					const bool bInFrame = Edge >= PrevShotClock - Frame - 0.002 && Edge <= Shot.Clock + 0.002;
+					if (K < 1 || !bRightWay || !bInFrame || Edges.Contains(K))
+					{
+						++OffClock;
+						WorstOff = FMath::Max(WorstOff, FMath::Max(PrevShotClock - Frame - Edge, Edge - Shot.Clock));
+					}
+					Edges.Add(K);
+				}
+				bPrevShotBright = bB;
+				PrevShotClock = Shot.Clock;
+				bHave = true;
+			}
+			const int32 WantChanges = 2 * WantRuns - 1;
+			Note(FString::Printf(TEXT("58 BLINK %d shots while it blinked (%d bright, %d in its own colour), the largest clock gap %.4f s, the longest frame %.4f s; frame line median %.0f bright, %.0f own; %d bright runs (want %d); %d changes seen (want %d), %d off the blink's clock (worst %.4f s); glyph pixels lit %d, shots with changed glyph pixels %d (most %d)"),
+				BrightLevels.Num() + NormalLevels.Num(), BrightLevels.Num(), NormalLevels.Num(), MaxGap, Frame, Bright, Normal, Runs, WantRuns, Changes, WantChanges, OffClock, WorstOff, Lit,
+				Changed, MaxChanged));
+			Check(BrightLevels.Num() > 0 && NormalLevels.Num() > 0 && Bright - Normal >= 60.f,
+				FString::Printf(TEXT("hold, held: the frame line's pixels alternate between two levels at least 60 apart (%.0f and %.0f)"), Bright, Normal));
+			Check(Runs == WantRuns && Changes == WantChanges && OffClock == 0,
+				FString::Printf(TEXT("hold, held: %.1f blinks a second within a frame (%d bright runs, want %d; %d changes, want %d, each on the blink's clock within the frame it was seen in: %d off)"),
+					Rate, Runs, WantRuns, Changes, WantChanges, OffClock));
+			Check(Lit > 20 && MaxChanged == 0, FString::Printf(TEXT("hold, held: the glyphs' pixels do not change while the frame blinks (%d lit, at most %d changed)"), Lit, MaxChanged));
+			const double Lasted = GH.BlinkEndReal > 0.0 && GH.BlinkStartReal > 0.0 ? GH.BlinkEndReal - GH.BlinkStartReal : -1.0;
+			Check(Lasted >= Seconds - 0.001 && Lasted <= Seconds + 2.0 * Frame + 0.02, FString::Printf(TEXT("hold, held: it ends after %.2f s (%.3f s)"), Seconds, Lasted));
+			return 0.3f;
+		}));
+
+		// --- A message only waiting in the queue ---
+		S.Add(Do(TEXT("hold, queued: a line said, the next waiting in the gap"), []()
+		{
+			UTextChannelComponent* C = Channel();
+			C->ClearAll();
+			C->HoldSeconds = 0.05f;
+			C->GapSeconds = 5.f;
+			SayFixture(10, TEXT("Fx_ExitHold_First"));
+			SayFixture(10, TEXT("Fx_ExitHold_Waiting"));
+			StandBeforeWall(250.f);
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, queued: the first line ended, the second waits"), []() { const UTextChannelComponent* C = Channel(); return C && C->GetCurrentRowName().IsNone() && C->GetQueuedCount() == 1; }, 6.f, []()
+		{
+			BeginWalkTrack();
+			return 1.6f;
+		}));
+		S.Add(Do(TEXT("hold, queued: judged"), []()
+		{
+			Check(GH.bContactSeen && !GH.bCurrentAtContact && GH.QueuedAtContact == 1,
+				FString::Printf(TEXT("hold, queued: the wall walked into while a row only waits in the queue (current %d, queued %d)"), GH.bCurrentAtContact ? 1 : 0, GH.QueuedAtContact));
+			JudgeHeldWalk(TEXT("hold, queued"));
+			// The release: the waiting line is said and ends; the pawn walks on.
+			UTextChannelComponent* C = Channel();
+			C->GapSeconds = 0.1f;
+			GH.bWatchRelease = true;
+			GH.FirstFreeFrame = GH.WallDownFrame = GH.FirstRequestFrame = 0;
+			GH.RequestsAtStart = Exit() ? Exit()->TestTravelRequests : 0;
+			G.bWalking = true;
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, release: the channel empty and the travel asked"), []() { return GH.FirstFreeFrame != 0 && GH.FirstRequestFrame != 0; }, 10.f, []()
+		{
+			G.bWalking = false;
+			GH.bWatchRelease = false;
+			const int64 Lag = static_cast<int64>(GH.WallDownFrame) - static_cast<int64>(GH.FirstFreeFrame);
+			Check(GH.WallDownFrame != 0 && Lag >= -1 && Lag <= 1, FString::Printf(TEXT("hold, release: the wall is gone within one frame of the channel's last message ending (%lld frames)"), Lag));
+			Check(GH.FirstRequestFrame >= GH.WallDownFrame && Exit() && Exit()->TestTravelRequests > GH.RequestsAtStart,
+				FString::Printf(TEXT("hold, release: walking on starts the travel (asked %d frames after the wall went down)"), static_cast<int32>(GH.FirstRequestFrame - GH.WallDownFrame)));
+			if (UTextChannelComponent* C = Channel()) { C->HoldSeconds = GH.SavedHold; C->GapSeconds = GH.SavedGap; }
+			if (AAreaExit* E = Exit()) { E->TestTravelRequests = 0; }
+			return 0.2f;
+		}));
+
+		// --- While Stopped, a message waiting for Normal time ---
+		S.Add(Do(TEXT("hold, stopped: a line, 40 cm before the wall, Stop"), []()
+		{
+			UTextChannelComponent* C = Channel();
+			C->ClearAll();
+			C->HoldSeconds = 30.f;
+			SayFixture(40, TEXT("Fx_ExitHold_Stopped"));
+			StandBeforeWall(40.f);
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("hold, stopped: walk into the wall while Stopped"), []()
+		{
+			TS()->Toggle();
+			BeginWalkTrack();
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, stopped: the wall walked into"), []() { return GH.bContactSeen; }, 0.8f, []()
+		{
+			BeginShots(TEXT("Blink_Stopped_FrameAlone"), true);
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, stopped: the shot of the frame alone"), []() { return !GH.bShooting && !GH.bShotPending; }, 2.f, []()
+		{
+			const FBlinkShot Shot = GH.Shots.Num() > 0 ? GH.Shots.Last() : FBlinkShot();
+			const ULidarScanComponent* L = Lidar();
+			Check(IsStopped() && Shot.bBlinking && Shot.bAlone && Shot.FrameLevel >= 60.f && Shot.InteriorMax <= 25.f,
+				FString::Printf(TEXT("hold, stopped: the frame shown alone (%s), its line at %.0f, no glyph inside (brightest %.0f; scans alive %d)"), Shot.bAlone ? TEXT("alone") : TEXT("not alone"),
+					Shot.FrameLevel, Shot.InteriorMax, L ? L->GetAliveScanCount() : -1));
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, stopped: the blink's end"), []() { return GH.FrameHiddenFrame != 0; }, 3.f, []()
+		{
+			const UTextChannelWidget* Widget = ChannelWidget();
+			const int64 Lag = static_cast<int64>(GH.FrameHiddenFrame) - static_cast<int64>(GH.BlinkEndFrame);
+			Check(Widget && !Widget->IsFrameShown() && Lag >= 0 && Lag <= 1, FString::Printf(TEXT("hold, stopped: the frame hidden again at the blink's end (%lld frames)"), Lag));
+			JudgeHeldWalk(TEXT("hold, stopped"));
+			Check(IsStopped(), TEXT("hold, stopped: the Stop goes on (no Resume forced)"));
+			return 0.f;
+		}));
+		S.Add(Do(TEXT("hold, stopped: Resume, the line said, walk on"), []()
+		{
+			TS()->Toggle();
+			if (UTextChannelComponent* C = Channel()) { C->HoldSeconds = 0.05f; }
+			GH.bWatchRelease = true;
+			GH.FirstFreeFrame = GH.WallDownFrame = GH.FirstRequestFrame = 0;
+			GH.RequestsAtStart = Exit() ? Exit()->TestTravelRequests : 0;
+			G.bWalking = true;
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, stopped: after the Resume and the line, the exit travels"), []() { return GH.FirstRequestFrame != 0; }, 10.f, []()
+		{
+			G.bWalking = false;
+			GH.bWatchRelease = false;
+			Check(!IsStopped() && GH.FirstFreeFrame != 0 && GH.FirstRequestFrame >= GH.FirstFreeFrame,
+				TEXT("hold, stopped: after a Resume and the message said, the exit travels"));
+			if (UTextChannelComponent* C = Channel()) { C->HoldSeconds = GH.SavedHold; }
+			if (AAreaExit* E = Exit()) { E->TestTravelRequests = 0; }
+			return 0.2f;
+		}));
+
+		// --- The channel empty: no wall in either time state, an exit taken while Stopped as before ---
+		S.Add(Do(TEXT("hold, empty: the channel empty"), []()
+		{
+			if (UTextChannelComponent* C = Channel()) { C->ClearAll(); }
+			StandAtMouth();
+			return 0.2f;
+		}));
+		S.Add(Do(TEXT("hold, empty: Normal time, then Stop"), []()
+		{
+			const AAreaExit* E = Exit();
+			Check(E && !E->IsHoldWallUp() && E->GetHoldWall()->GetCollisionEnabled() == ECollisionEnabled::NoCollision && !E->IsHeldByLines(),
+				TEXT("hold, empty: no wall in Normal time with the channel empty"));
+			if (AAreaExit* M = Exit()) { M->TestTravelRequests = 0; }
+			TS()->Toggle();
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("hold, empty: Stopped, into the trigger"), []()
+		{
+			const AAreaExit* E = Exit();
+			Check(IsStopped() && E && !E->IsHoldWallUp() && E->GetHoldWall()->GetCollisionEnabled() == ECollisionEnabled::NoCollision,
+				TEXT("hold, empty: no wall while Stopped with the channel empty"));
+			StandInTrigger();
+			BeginStoppedExitCase();
+			return 0.f;
+		}));
+		AddStoppedExitJudge(S, TEXT("hold on, channel empty: stopped exit"));
+
+		// --- The hold switched off in the settings; the run lost ---
+		S.Add(Do(TEXT("hold, settings off: a line on the channel"), []()
+		{
+			StandAtMouth();
+			MutableSettings()->bExitHold = false;
+			SayFixture(200, TEXT("Fx_ExitHold_SettingsOff"));
+			return 0.2f;
+		}));
+		S.Add(Do(TEXT("hold, settings off: judged"), []()
+		{
+			const AAreaExit* E = Exit();
+			Check(E && Channel() && Channel()->IsBusy() && !E->IsHoldWallUp() && !E->IsHeldByLines(), TEXT("hold, settings off: bExitHold off, a line on the channel: no wall"));
+			MutableSettings()->bExitHold = true;
+			return 0.2f;
+		}));
+		S.Add(Do(TEXT("hold, lost: the run lost"), []()
+		{
+			UHomeStateSubsystem* H = UHomeStateSubsystem::Get(W());
+			Check(Exit() && Exit()->IsHoldWallUp(), TEXT("hold, lost: before the loss the wall is up (the line still said)"));
+			GH.SavedBattery = H ? H->GetBatteryFraction() : 1.0;
+			GH.SavedHome = H ? H->GetHomeSecondsElapsed() : 0.0;
+			if (H)
+			{
+				H->RestoreState(0.0001, GH.SavedHome);
+				H->ApplyJump(EHomeJumpCause::Contact, FMath::Max(1, URunSubsystem::GetActIndexOf(W())), 0.f);
+			}
+			// A line pushed after the loss: the channel holds it (suspended), the exit must not wait for it.
+			SayFixture(200, TEXT("Fx_ExitHold_Lost"));
+			return 0.2f;
+		}));
+		S.Add(Do(TEXT("hold, lost: judged, the run given back"), []()
+		{
+			UHomeStateSubsystem* H = UHomeStateSubsystem::Get(W());
+			const AAreaExit* E = Exit();
+			Check(H && H->IsRunLost() && Channel() && Channel()->IsBusy() && E && !E->IsHoldWallUp() && !E->IsHeldByLines(),
+				FString::Printf(TEXT("hold, lost: the run lost (%s), a line on the channel (%s): no wall"), H && H->IsRunLost() ? TEXT("yes") : TEXT("no"),
+					Channel() && Channel()->IsBusy() ? TEXT("busy") : TEXT("empty")));
+			// Given back: the battery and home time, the loss screen closed, the game's input.
+			if (H) { H->RestoreState(GH.SavedBattery, GH.SavedHome); }
+			if (URunSubsystem* Run = URunSubsystem::Get(W()); Run && Run->GetLossScreen())
+			{
+				Run->GetLossScreen()->CloseScreen();
+				Run->GetLossScreen()->RemoveFromParent();
+			}
+			if (APlayerController* C = PC())
+			{
+				C->ResetIgnoreMoveInput();
+				C->ResetIgnoreLookInput();
+				if (APawn* P = Pawn()) { P->EnableInput(C); }
+				C->SetInputMode(FInputModeGameOnly());
+				C->SetShowMouseCursor(false);
+				if (AStdPlayerController* Std = Cast<AStdPlayerController>(C)) { Std->bCanPause = true; }
+			}
+			if (UTextChannelComponent* C = Channel()) { C->ClearAll(); }
+			return 0.3f;
+		}));
+
+		// --- A scan facing the wall from 3 m: no point on it, its capture the capture without it ---
+		S.Add(Do(TEXT("hold, scan: a line, 3 m before the wall, Stop"), []()
+		{
+			if (UTextChannelComponent* C = Channel()) { C->ClearAll(); C->HoldSeconds = 30.f; }
+			SayFixture(40, TEXT("Fx_ExitHold_Scan"));
+			StandBeforeWall(300.f);
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("hold, scan: Stop with the wall up"), []()
+		{
+			Check(Exit() && Exit()->IsHoldWallUp(), TEXT("hold, scan: the wall is up"));
+			TS()->Toggle();
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("hold, scan: the first scan with the wall up"), []() { const ULidarScanComponent* L = Lidar(); return L && L->GetAliveScanCount() > 0; }, 3.f, []()
+		{
+			FLidarScanContext Context;
+			const ULidarScanComponent* L = Lidar();
+			const bool bOk = L && L->ReadNewestScanDepth(GH.DepthUp, GH.DepthW, GH.DepthH, Context);
+			Check(bOk, FString::Printf(TEXT("hold, scan: the capture read back with the wall up (%d x %d)"), GH.DepthW, GH.DepthH));
+			TS()->Toggle();
+			if (UTextChannelComponent* C = Channel()) { C->ClearAll(); C->HoldSeconds = GH.SavedHold; }
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("hold, scan: Stop with the wall down"), []()
+		{
+			Check(Exit() && !Exit()->IsHoldWallUp(), TEXT("hold, scan: the wall is down with the channel empty"));
+			StandBeforeWall(300.f);
+			return 0.2f;
+		}));
+		S.Add(Do(TEXT("hold, scan: Stop"), []() { TS()->Toggle(); return 0.f; }));
+		S.Add(WaitFor(TEXT("hold, scan: the first scan with the wall down"), []() { const ULidarScanComponent* L = Lidar(); return L && L->GetAliveScanCount() > 0; }, 3.f, []()
+		{
+			FLidarScanContext Context;
+			int32 DW = 0, DH = 0;
+			const ULidarScanComponent* L = Lidar();
+			const bool bOk = L && L->ReadNewestScanDepth(GH.DepthDown, DW, DH, Context);
+			int32 Differ = 0, OnWall = 0;
+			const float WallDistance = 300.f + PawnRadius();
+			for (int32 I = 0; bOk && I < GH.DepthUp.Num() && I < GH.DepthDown.Num(); ++I)
+			{
+				Differ += FMath::Abs(GH.DepthUp[I] - GH.DepthDown[I]) > 0.5f ? 1 : 0;
+				// A sample on the wall would lie at its distance in front of the capture, where the other capture saw farther.
+				OnWall += GH.DepthUp[I] > 0.f && FMath::Abs(GH.DepthUp[I] - WallDistance) < 30.f && GH.DepthDown[I] - GH.DepthUp[I] > 50.f ? 1 : 0;
+			}
+			Check(bOk && DW == GH.DepthW && DH == GH.DepthH && Differ == 0 && OnWall == 0,
+				FString::Printf(TEXT("hold, scan: facing the wall from 3 m the scan holds no point on it (%d samples where it stands) and its capture is the capture without the wall (%d of %d texels differ by more than 0.5 cm)"),
+					OnWall, Differ, GH.DepthUp.Num()));
+			TS()->Toggle();
+			return 0.3f;
+		}));
+
+		// --- The plan knows nothing of it ---
+		S.Add(Do(TEXT("hold: the layout hash, the hold off again"), []()
+		{
+			AAreaGenerator* Gen = Generator();
+			Check(Gen && Gen->GetLayoutHash() == HashAfter(Gen->GetAct()), FString::Printf(TEXT("hold: the layout hash is the reference's (%s)"), Gen ? *HashText(Gen->GetLayoutHash()) : TEXT("-")));
+			HoldOn(false);
+			if (AEntity* En = GH.Entity.Get()) { En->AwakenThresholdSeconds = GH.SavedThreshold; }
+			if (UTextChannelComponent* C = Channel()) { C->ClearAll(); C->HoldSeconds = GH.SavedHold; C->GapSeconds = GH.SavedGap; }
+			if (AAreaExit* E = Exit()) { E->bTestHoldTravel = false; E->TestTravelRequests = 0; }
+			StandAtMouth();
+			return 0.3f;
+		}));
+	}
+
 	static void AddWalkSteps(TArray<FStep>& S)
 	{
 		S.Add(Do(TEXT("walk: 3 m before the exit, walking in"), []()
@@ -1575,6 +2403,11 @@ namespace ExitDebug
 		}
 		AddPastExitSteps(S);
 		AddStoppedExitSteps(S);
+		// Brief 58: an exit held while the channel speaks (areas: Area1_Hull in the report).
+		if (bArea)
+		{
+			AddHoldSteps(S);
+		}
 		AddWalkSteps(S);
 		GRun.bRunning = true;
 		GRun.Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&TickRun));

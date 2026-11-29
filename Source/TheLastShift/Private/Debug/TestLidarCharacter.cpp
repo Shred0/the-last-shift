@@ -108,6 +108,14 @@ void ATestLidarCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		FlashlightHint->RemoveFromParent();
 		FlashlightHint = nullptr;
 	}
+	for (TObjectPtr<UFlashlightHintWidget>* Hint : { &StopHint, &ScanHint })
+	{
+		if (*Hint)
+		{
+			(*Hint)->RemoveFromParent();
+			*Hint = nullptr;
+		}
+	}
 	if (TextChannelWidget)
 	{
 		TextChannelWidget->SetChannel(nullptr);
@@ -164,6 +172,29 @@ void ATestLidarCharacter::CreateScanCue()
 		{
 			FlashlightHint->SetFlashlightAction(FlashlightAction);
 			FlashlightHint->AddToViewport(0);
+		}
+	}
+
+	// Brief 58: the Stop and Scan keys, the flashlight hint over again (the same widget, place and look); each decides
+	// itself when it shows (area 1 only).
+	if (!StopHint && FlashlightHintClass)
+	{
+		StopHint = CreateWidget<UFlashlightHintWidget>(PC, FlashlightHintClass);
+		if (StopHint)
+		{
+			StopHint->SetKind(EKeyHintKind::StopTime);
+			StopHint->SetAction(TimeStopAction);
+			StopHint->AddToViewport(0);
+		}
+	}
+	if (!ScanHint && FlashlightHintClass)
+	{
+		ScanHint = CreateWidget<UFlashlightHintWidget>(PC, FlashlightHintClass);
+		if (ScanHint)
+		{
+			ScanHint->SetKind(EKeyHintKind::Scan);
+			ScanHint->SetAction(ScanAction);
+			ScanHint->AddToViewport(0);
 		}
 	}
 
@@ -265,7 +296,11 @@ bool ATestLidarCharacter::IsRunFrozen() const
 void ATestLidarCharacter::OnScan()
 {
 	// The director is the only path to the lidar plugin; it ignores requests during the cooldown and in Normal time.
-	ScanDirector->RequestScan();
+	// Brief 58: a scan fired with the key ends the Scan hint.
+	if (ScanDirector->RequestScan() && ScanHint)
+	{
+		ScanHint->NotifyScanFiredByKey();
+	}
 }
 
 void ATestLidarCharacter::ApplyFlashlightTuning()

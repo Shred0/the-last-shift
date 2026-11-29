@@ -77,6 +77,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Test|UI")
 	UFlashlightHintWidget* GetFlashlightHint() const { return FlashlightHint; }
 
+	/** Brief 58: the Stop hint (the flashlight hint's widget showing the Stop/Resume key; area 1 only). */
+	UFUNCTION(BlueprintPure, Category = "Test|UI")
+	UFlashlightHintWidget* GetStopHint() const { return StopHint; }
+
+	/** Brief 58: the Scan hint (the flashlight hint's widget showing the Scan key; area 1 only). */
+	UFUNCTION(BlueprintPure, Category = "Test|UI")
+	UFlashlightHintWidget* GetScanHint() const { return ScanHint; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -134,6 +142,13 @@ protected:
 
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "Test|UI")
 	TObjectPtr<UFlashlightHintWidget> FlashlightHint;
+
+	/** Brief 58: the Stop and Scan hints, of FlashlightHintClass (its kind set by the pawn). */
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Test|UI")
+	TObjectPtr<UFlashlightHintWidget> StopHint;
+
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Test|UI")
+	TObjectPtr<UFlashlightHintWidget> ScanHint;
 
 	/** The home AI's text in a lower corner, created for the local player. None = not shown. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Test|UI")

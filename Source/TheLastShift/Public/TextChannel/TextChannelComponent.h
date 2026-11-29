@@ -40,6 +40,9 @@ enum class ETextVoice : uint8
 /** A message starts to be typed from its first character: its first start (bRestart false) or a restart after a suspension. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnTextTypingStarted, FName, RowName, ETextVoice, Voice, bool, bRestart);
 
+/** Brief 58: the frame of the channel's box starts or stops blinking, or a blink turns bright or back. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTextFrameBlink, bool, bBlinking, bool, bBright);
+
 /**
  * The suit's text channel: one queue for three voices. The home AI's messages are degraded by the battery, filled with
  * their numbers and typed out. The engineer's messages (rows of the message table whose trigger GetVoiceForTrigger gives
@@ -195,8 +198,31 @@ public:
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
 	bool IsTypedOut() const { return Queue.Num() == 0 && (!bHasCurrent || Phase == EPhase::Holding); }
 
+	/** Brief 58: the current message shows its last character (it is held); false when there is none or it is being typed. */
+	UFUNCTION(BlueprintPure, Category = "TextChannel")
+	bool IsCurrentTypedOut() const { return bHasCurrent && Phase == EPhase::Holding; }
+
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
 	bool IsSuspended() const { return bSuspended; }
+
+	/**
+	 * Brief 58: the frame line of the channel's box blinks for UTheLastShiftSettings::ExitHoldBlinkSeconds of real time,
+	 * ExitHoldBlinksPerSecond times a second, bright first (an area exit asks for it when the pawn walks into its wall
+	 * while the channel still speaks). Asked again while it blinks, it does not start over (false). Display only: the text
+	 * and its timers do not change; it blinks while the channel is suspended too (the widget shows the frame alone then).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "TextChannel")
+	bool BlinkFrame();
+
+	UFUNCTION(BlueprintPure, Category = "TextChannel")
+	bool IsFrameBlinking() const { return bFrameBlinking; }
+
+	/** In the bright half of a blink. */
+	UFUNCTION(BlueprintPure, Category = "TextChannel")
+	bool IsFrameBright() const { return bFrameBlinking && bFrameBright; }
+
+	/** Real seconds since the blink started (-1 when not blinking). */
+	double GetFrameBlinkSeconds() const;
 
 	UFUNCTION(BlueprintPure, Category = "TextChannel")
 	bool IsVisible() const { return bVisible; }
@@ -288,6 +314,10 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "TextChannel")
 	FOnTextCellsUpdated OnCellsUpdated;
 
+	/** Brief 58: the frame's blink started, turned bright or back, or ended. */
+	UPROPERTY(BlueprintAssignable, Category = "TextChannel")
+	FOnTextFrameBlink OnFrameBlink;
+
 private:
 	struct FQueued
 	{
@@ -345,6 +375,11 @@ private:
 	/** Seconds left in Holding or Gap. */
 	float PhaseLeft = 0.f;
 	bool bSuspended = false;
+	/** Brief 58: the frame's blink (real time). */
+	bool bFrameBlinking = false;
+	bool bFrameBright = false;
+	double FrameBlinkStartReal = -1.0;
+	void UpdateFrameBlink(double NowReal);
 	bool bVisible = false;
 	FString LastBroadcastText;
 

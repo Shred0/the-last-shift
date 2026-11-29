@@ -22,6 +22,18 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAreaExitEntered, APawn*, Pawn);
  * inside its section and within RunPastExit of its far face, travels at once on the return to Normal time, as if they
  * had walked into it, so no player stands past it in Normal time. It blocks nothing, is invisible and never affects
  * navigation; Volume's box extent is its size (set by the area generator).
+ *
+ * Brief 58: while the text channel has something still to say (IsChannelSpeaking: a message typed or held on the player's
+ * channel, or one waiting in its queue, of any voice, or the entity's lines about to be pushed), the exit lets no one
+ * through: HoldWall, a box across the exit's whole section just in front of its box, blocks the player's pawn and nothing
+ * else (no trace channel, never drawn, so no scan's capture sees it, never in the navmesh, no point source: the entity
+ * and its path know nothing of it), in both time states, and the exit asks no travel. It is down within a frame of the
+ * channel having nothing left to say, once the run is lost, with UTheLastShiftSettings::bExitHold off, with the exit
+ * switched off and while the tests' switch is off (URunSubsystem::AreExitHoldAndHintsOff); a player inside or past the
+ * exit then travels at once, in Normal time (an exit taken while Stopped is as Brief 53 has it). A wall never rises across
+ * the pawn: it waits until the pawn has left its place. When the pawn walks into it, the channel's frame blinks
+ * (UTextChannelComponent::BlinkFrame), once for each time it walks into it. The plan, the layout hash, the validation,
+ * the entity and the save know nothing of it.
  */
 UCLASS(Blueprintable)
 class THELASTSHIFT_API AAreaExit : public AActor
@@ -67,6 +79,27 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Area")
 	bool IsAtOrPastExit(const APawn* Pawn) const;
 
+	/** Brief 58: the exit is held now: the channel speaks, and the hold applies (see the class comment). */
+	UFUNCTION(BlueprintPure, Category = "Area")
+	bool IsHeldByLines() const;
+
+	/** Brief 58: the player's text channel has something still to say (the one rule of the hold). */
+	static bool IsChannelSpeaking(const UWorld* World);
+
+	/** Brief 58: the hold's wall stands (blocks the pawn) now. */
+	UFUNCTION(BlueprintPure, Category = "Area")
+	bool IsHoldWallUp() const { return bHoldWallUp; }
+
+	/** Brief 58: the hold's wall (collision only). */
+	UBoxComponent* GetHoldWall() const { return HoldWall; }
+
+	/** Brief 58: how many times the pawn walked into the wall and the frame's blink was asked for. */
+	int32 GetHoldBlinkRequests() const { return HoldBlinkRequests; }
+
+	/** Brief 58: half the wall's depth and its gap in front of the exit's box. */
+	static constexpr float HoldWallHalfDepth = 15.f;
+	static constexpr float HoldWallGap = 5.f;
+
 #if !UE_BUILD_SHIPPING
 	/** Tests only: while set, a travel the exit would start is counted in TestTravelRequests instead of started. */
 	bool bTestHoldTravel = false;
@@ -79,9 +112,14 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void Tick(float DeltaSeconds) override;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Area")
 	TObjectPtr<UBoxComponent> Volume;
+
+	/** Brief 58: the hold's wall: collision only, the player's pawn only, while the exit is held. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Area")
+	TObjectPtr<UBoxComponent> HoldWall;
 
 private:
 	UFUNCTION()
@@ -94,6 +132,15 @@ private:
 	bool bExitEnabled = true;
 	bool bResumePending = false;
 	bool bResumingForTravel = false;
+
+	/** Brief 58: the hold. */
+	void UpdateHold();
+	void PlaceHoldWall();
+	bool IsPawnInWallPlace(const APawn* Pawn) const;
+	bool bHoldWallUp = false;
+	bool bWasHeld = false;
+	bool bPawnAgainstWall = false;
+	int32 HoldBlinkRequests = 0;
 
 	UFUNCTION()
 	void HandleBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex,

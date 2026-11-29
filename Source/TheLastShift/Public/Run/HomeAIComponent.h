@@ -77,6 +77,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "HomeAI")
 	bool IsEntityFoundMessagePending() const { return bEntityFoundPending || bFirstContactPending; }
 
+	/** Brief 58: true once the AreaStart rows of this map were pushed (with or without rows). */
+	UFUNCTION(BlueprintPure, Category = "HomeAI")
+	bool HasSaidAreaStart() const { return bAreaStartDone; }
+
 	/** True once the FirstEnergy rows of this map were pushed. */
 	UFUNCTION(BlueprintPure, Category = "HomeAI")
 	bool HasSpokenFirstEnergy() const { return bFirstEnergyDone; }

@@ -17,6 +17,12 @@
 // tls.Entity.Show) switches them off for that session's game instance (UGameAudioSubsystem::SetStepsAndCreaksOff). Nothing
 // else changes; they come back with the next play session, or with tls.Audio.Live 1.
 //
+// Brief 58: the same hook keeps the exits' hold while a line is said and the Stop and Scan hints out of every test's run: the
+// first tls.* command of a play session that is not tls.KeyHintCheck, tls.HoldAndHints.Live or one of the developer's
+// commands above (tls.Audio.Live, .Set, .Report, .Play, .Record, tls.Run.Chamber, tls.Chamber.Battery, tls.Scan.Reveal,
+// tls.Entity.Show) switches them off for that session's game instance (URunSubsystem::SetExitHoldAndHintsOff); they come back
+// with the next play session, or with tls.HoldAndHints.Live 1. tls.ExitCheck switches the hold on for its own cases.
+//
 // tls.Scan.Reveal [Seconds] sets the wave's time for the session, from the next scan (no argument: logs it with the range,
 // the speed and its ini line; 0: off). tls.ScanRevealCheck (an area map, PIE; Area1_Hull in the report): the player down a
 // corridor at least 20 m long, a residue and the entity's figure in the scan's coverage (held still by the forms' test scope),
@@ -157,6 +163,26 @@ namespace ScanRevealDebug
 		return false;
 	}
 
+	/**
+	 * Brief 58: the commands that leave the exits' hold and the Stop and Scan hints as they are: this brief's check of the
+	 * hints and their switch, and the developer's commands (the audio's, which the developer's check of the steps uses, and
+	 * the ways into a place to listen or look). tls.ExitCheck is not among them: it switches the hold on for its own cases.
+	 */
+	static bool IsExemptForHoldAndHints(const FString& Name)
+	{
+		static const TCHAR* Exempt[] = { TEXT("tls.KeyHintCheck"), TEXT("tls.HoldAndHints.Live"), TEXT("tls.Audio.Live"), TEXT("tls.Audio.Set"),
+			TEXT("tls.Audio.Report"), TEXT("tls.Audio.Play"), TEXT("tls.Audio.Record"), TEXT("tls.Run.Chamber"), TEXT("tls.Chamber.Battery"),
+			TEXT("tls.Scan.Reveal"), TEXT("tls.Entity.Show") };
+		for (const TCHAR* E : Exempt)
+		{
+			if (Name.Equals(E, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	static bool HookExec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice&)
 	{
 		const TCHAR* Cursor = Cmd;
@@ -180,6 +206,13 @@ namespace ScanRevealDebug
 				Audio->SetStepsAndCreaksOff(true, FString::Printf(TEXT("%s: off for this play session's test run (tls.Audio.Live 1 brings them back)"), *Name));
 				UE_LOG(LogTheLastShift, Log, TEXT("Steps: %s: the steps and the creaks are off for this play session's test run (tls.Audio.Live 1 brings them back)."), *Name);
 			}
+			// Brief 58: the same place keeps the exits' hold while a line is said and the Stop and Scan hints out of every test's
+			// run (for this play session's game instance: back with the next play session, or with tls.HoldAndHints.Live 1).
+			URunSubsystem* Run = URunSubsystem::Get(World);
+			if (Run && !Run->AreExitHoldAndHintsOff() && !IsExemptForHoldAndHints(Name))
+			{
+				Run->SetExitHoldAndHintsOff(true, FString::Printf(TEXT("%s: off for this play session's test run (tls.HoldAndHints.Live 1 brings them back)"), *Name));
+			}
 		}
 		// Never claims the command: it runs as it always did.
 		return false;
@@ -187,6 +220,30 @@ namespace ScanRevealDebug
 }
 
 static FStaticSelfRegisteringExec GTlsScanRevealTestHook(&ScanRevealDebug::HookExec);
+
+// Brief 58: tls.HoldAndHints.Live [0|1]: the exits' hold while a line is said and the Stop and Scan hints on (1) or off (0)
+// for this play session (no argument: logs them). The hook switches them off at a play session's first other tls.* command.
+static FAutoConsoleCommandWithWorldAndArgs GTlsHoldAndHintsLiveCommand(
+	TEXT("tls.HoldAndHints.Live"),
+	TEXT("tls.HoldAndHints.Live [0|1]: the exits' hold while a line is said and the Stop and Scan hints on or off for this play session (no argument: logs them)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UWorld* Game = World && World->IsGameWorld() ? World : TimeStateDebug::ResolveGameWorld(nullptr);
+		URunSubsystem* Run = Game ? URunSubsystem::Get(Game) : nullptr;
+		if (!Run)
+		{
+			UE_LOG(LogTheLastShift, Warning, TEXT("tls.HoldAndHints.Live: no game world."));
+			return;
+		}
+		if (Args.Num() > 0)
+		{
+			Run->SetExitHoldAndHintsOff(!FCString::ToBool(*Args[0]), TEXT("tls.HoldAndHints.Live"));
+		}
+		const UTheLastShiftSettings* S = UTheLastShiftSettings::Get();
+		UE_LOG(LogTheLastShift, Log, TEXT("tls.HoldAndHints.Live: the exits' hold and the Stop and Scan hints are %s for this play session (bExitHold=%s, StopHintRow=%s, ExitHoldBlinkSeconds=%.2f, ExitHoldBlinksPerSecond=%.2f)."),
+			Run->AreExitHoldAndHintsOff() ? TEXT("off") : TEXT("on"), S->bExitHold ? TEXT("True") : TEXT("False"), *S->StopHintRow.ToString(), S->GetExitHoldBlinkSeconds(),
+			S->GetExitHoldBlinksPerSecond());
+	}));
 
 namespace ScanRevealDebug
 {
@@ -1688,10 +1745,10 @@ namespace ScanRevealDebug
 			UScanDirectorComponent::SetRevealOffForTests(nullptr, false);
 			Director()->ApplyScanReveal();
 			const float Range = GameRange();
-			// Brief 55: 6.25 s over the lidar's 250 m, 40 m a second (before: 0.45 s, 555.6 m a second).
-			Check(FMath::IsNearlyEqual(R.Seconds, 6.25f) && Range > 0.f && FMath::IsNearlyEqual(Range, FMath::Max(L->MaxRange, 1.f))
-				&& FMath::IsNearlyEqual(L->RevealSpeed, Range / 6.25f, 1.f) && FMath::IsNearlyEqual(L->RevealMaxSeconds, 6.25f) && FMath::IsNearlyEqual(L->RevealSpeed, 4000.f, 1.f),
-				FString::Printf(TEXT("the settings' value: %s (the front at the scanner's limit in 6.25 s, 40 m a second); the range the lidar's MaxRange, %.0f cm; the director pushes %.0f cm/s (%.1f m a second) and at the latest %.2f s"),
+			// Brief 58: 5.0 s over the lidar's 250 m, 50 m a second (Brief 55: 6.25 s, 40 m a second; before: 0.45 s, 555.6 m a second).
+			Check(FMath::IsNearlyEqual(R.Seconds, 5.f) && Range > 0.f && FMath::IsNearlyEqual(Range, FMath::Max(L->MaxRange, 1.f))
+				&& FMath::IsNearlyEqual(L->RevealSpeed, Range / 5.f, 1.f) && FMath::IsNearlyEqual(L->RevealMaxSeconds, 5.f) && FMath::IsNearlyEqual(L->RevealSpeed, 5000.f, 1.f),
+				FString::Printf(TEXT("the settings' value: %s (the front at the scanner's limit in 5.0 s, 50 m a second); the range the lidar's MaxRange, %.0f cm; the director pushes %.0f cm/s (%.1f m a second) and at the latest %.2f s"),
 					*IniLine(R), Range, L->RevealSpeed, L->RevealSpeed / 100.f, L->RevealMaxSeconds));
 			Check(FindCorridor(2000.f), TEXT("a corridor straight and in sight for 20 m, the figure 8 m and a residue 2.6 m down it"));
 			G.bRoom = FindRoom();
@@ -2507,7 +2564,11 @@ namespace ScanRevealDebug
 		{
 			const bool bOn = K == 0;
 			// Brief 55: with the wave on, the whole scan a second past the farthest point's time (3.08 s at 40 m a second), off at 3 s as before.
-			AddCase(S, bOn ? TEXT("1 today, reveal on") : TEXT("1 today, reveal off"), bOn ? GameSpeed() : 0.f, bOn ? GameMax() : 0.f, {}, bOn ? -1.0f : 3.0f, false, [bOn]()
+			// Brief 58: the lines grow for ScanOcclusion.LinkSeconds (1.5 s) once both their points are drawn, so the whole scan is
+			// shot that long and 0.1 s past the farthest point's time (3.26 s at 50 m a second): a second past it (2.66 s) a far line
+			// was still growing (at 40 m a second none happened to lie where it would).
+			AddCase(S, bOn ? TEXT("1 today, reveal on") : TEXT("1 today, reveal off"), bOn ? GameSpeed() : 0.f, bOn ? GameMax() : 0.f, {},
+				bOn ? -(UTheLastShiftSettings::GetScanOcclusion().LinkSeconds + 0.1f) : 3.0f, false, [bOn]()
 			{
 				LinesOn(true);
 				// Jitter and near thinning off for both: two scans from one pose then sample the same texels.

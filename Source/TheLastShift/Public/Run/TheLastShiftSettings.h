@@ -1118,7 +1118,7 @@ struct THELASTSHIFT_API FGameAudio
 
 	/** Brief 54: one step every this much the pawn travels on the ground. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "10.0", ClampMax = "500.0", Units = "cm"))
-	float StepStrideCm = 75.f;
+	float StepStrideCm = 160.f;
 
 	/** Brief 54: each step's pitch is drawn within 1 +- this, so that the steps do not sound stamped. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "0.5"))
@@ -1284,6 +1284,38 @@ public:
 	/** The scan's wave: the front's speed and the latest a point appears. The one owner of those values. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability")
 	FScanReveal ScanReveal;
+
+	/**
+	 * Brief 58: the row of the message table (its key, never its words) after which, in area 1, the suit shows the Stop
+	 * key (the Stop hint): once that row is typed out on the channel; dropped (Silent) or refused, when it would have been
+	 * said; with no row of that key, once area 1's AreaStart rows are done, or at once when there are none. None: the
+	 * hint shows once the AreaStart rows are done.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Suit")
+	FName StopHintRow = TEXT("A1_AreaStart_2");
+
+	/**
+	 * Brief 58: while the text channel has something still to say (a message typed or held on it, or waiting in its queue,
+	 * of any of its voices), no area exit lets the player through: an invisible wall in front of the exit's box stops the
+	 * pawn. Off: no wall, as before.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Suit")
+	bool bExitHold = true;
+
+	/** Brief 58: when the pawn walks into an exit's wall, the frame line of the channel's box blinks for this long. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Suit", meta = (ClampMin = "0.1", ClampMax = "10.0", Units = "s"))
+	float ExitHoldBlinkSeconds = 2.f;
+
+	/** Brief 58: the blinks a second (each one its bright half, then its own colour). */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Suit", meta = (ClampMin = "0.5", ClampMax = "15.0"))
+	float ExitHoldBlinksPerSecond = 3.f;
+
+	/** Brief 58: the frame line's colour in the bright half of a blink: clearly brighter than StdCore's frame colour. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Suit")
+	FLinearColor ExitHoldBlinkColor = FLinearColor(0.85f, 0.87f, 0.9f, 1.f);
+
+	float GetExitHoldBlinkSeconds() const { return FMath::Clamp(ExitHoldBlinkSeconds, 0.1f, 10.f); }
+	float GetExitHoldBlinksPerSecond() const { return FMath::Clamp(ExitHoldBlinksPerSecond, 0.5f, 15.f); }
 
 	/**
 	 * The modelled body of the power terminals (SM_TerminalBody: 40 x 60 x 120 cm, pivot at its base centre, front +X, a

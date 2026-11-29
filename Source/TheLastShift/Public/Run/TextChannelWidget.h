@@ -10,6 +10,8 @@
 
 class UBorder;
 class UDataTable;
+class UHorizontalBox;
+class USizeBox;
 class UOverlay;
 class URichTextBlock;
 class UStdBarcodeText;
@@ -28,6 +30,11 @@ class UTextChannelComponent;
  * marked word in the colour its legend's entry shows now (UScanColorChoice::GetColor, read when the text is drawn and
  * again when a colour changes). A message with no marked word is drawn by the plain text block, as before. The tree is built in C++, so the class is used as is; created
  * by the pawn, which owns the HUD.
+ *
+ * Brief 58: while the channel's frame blinks (UTextChannelComponent::OnFrameBlink: an area exit held while the channel
+ * speaks), the box's frame line takes UTheLastShiftSettings::ExitHoldBlinkColor in each bright half and its own colour in
+ * the other; the text is not touched. While the channel shows nothing (time Stopped: it is hidden), the blink shows the
+ * box's frame alone, empty, for its time, and hides it again.
  */
 UCLASS()
 class THELASTSHIFT_API UTextChannelWidget : public UUserWidget
@@ -77,6 +84,21 @@ public:
 	/** The box's rectangle in absolute desktop pixels, after the last layout (zero size when hidden). */
 	FBox2D GetShownRect() const;
 
+	/** Brief 58: the box is drawn (a message is shown, or the frame blinks). */
+	UFUNCTION(BlueprintPure, Category = "TextChannel|UI")
+	bool IsFrameShown() const { return IsShown() || bFrameBlinking; }
+
+	/** Brief 58: the frame line is in the bright half of a blink. */
+	UFUNCTION(BlueprintPure, Category = "TextChannel|UI")
+	bool IsFrameBright() const { return bFrameBlinking && bFrameBright; }
+
+	/** Brief 58: the frame is shown alone, empty (it blinks while the channel shows nothing). */
+	UFUNCTION(BlueprintPure, Category = "TextChannel|UI")
+	bool IsShowingFrameAlone() const { return bFrameBlinking && !IsShown(); }
+
+	/** Brief 58: the box's rectangle in absolute desktop pixels while it is drawn (zero size when not). */
+	FBox2D GetFrameRect() const;
+
 	/** True while a twin AI message is on screen (drawn as barcode text). */
 	UFUNCTION(BlueprintPure, Category = "TextChannel|UI")
 	bool IsShowingTwin() const;
@@ -125,6 +147,13 @@ protected:
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "TextChannel|UI")
 	TObjectPtr<UStdBarcodeText> Barcode_Message;
 
+	/** Brief 58: holds the message's row; gives the empty frame a size while it blinks alone. */
+	UPROPERTY(Transient)
+	TObjectPtr<USizeBox> SizeBox_Box;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UHorizontalBox> Box_Message;
+
 private:
 	UFUNCTION()
 	void HandleTextUpdated(const FString& VisibleText);
@@ -137,6 +166,9 @@ private:
 
 	UFUNCTION()
 	void HandleMessageStarted(FName RowName, ETextDegradation Level);
+
+	UFUNCTION()
+	void HandleFrameBlink(bool bBlinking, bool bBright);
 
 	void ApplyStyle();
 	void Bind(UTextChannelComponent* InChannel);
@@ -161,6 +193,10 @@ private:
 	bool bTwin = false;
 	/** The current message is the engineer's. */
 	bool bEngineer = false;
+	/** Brief 58: the channel's frame blinks, its bright half, and the brush the box has now. */
+	bool bFrameBlinking = false;
+	bool bFrameBright = false;
+	bool bBrushBright = false;
 	FString TwinText;
 	int32 TwinShown = 0;
 	int32 TwinTranslated = 0;

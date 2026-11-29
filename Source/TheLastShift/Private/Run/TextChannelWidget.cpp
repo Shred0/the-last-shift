@@ -57,7 +57,11 @@ bool UTextChannelWidget::Initialize()
 
 		// The bar of an engineer's message (collapsed for the other voices, so their box is as before), then the message.
 		UHorizontalBox* Row = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("Box_Message"));
-		Border_Text->SetContent(Row);
+		Box_Message = Row;
+		// Brief 58: a size box with no bound but while the frame blinks alone (then it gives the empty box a size).
+		SizeBox_Box = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("SizeBox_Box"));
+		Border_Text->SetContent(SizeBox_Box);
+		SizeBox_Box->SetContent(Row);
 		Border_Voice = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("Border_Voice"));
 		Border_Voice->SetVisibility(ESlateVisibility::Collapsed);
 		if (UHorizontalBoxSlot* BarSlot = Row->AddChildToHorizontalBox(Border_Voice))
@@ -152,6 +156,7 @@ void UTextChannelWidget::ApplyStyle()
 	{
 		// The box keeps its fill and takes the panel's frame line and cut corner (StdCore's style).
 		Border_Text->SetBrush(StdUIStyle::MakeBoxBrush(BackdropColor));
+		bBrushBright = false;
 	}
 	if (Border_Voice)
 	{
@@ -185,9 +190,12 @@ void UTextChannelWidget::SetChannel(UTextChannelComponent* InChannel)
 		TwinShown = bTwin ? Bound->GetShownCells() : 0;
 		TwinTranslated = bTwin ? Bound->GetTranslatedCells() : 0;
 		Marks = bTwin ? TArray<FTextMarkSpan>() : Bound->GetCurrentMarks();
+		bFrameBlinking = Bound->IsFrameBlinking();
+		bFrameBright = Bound->IsFrameBright();
 	}
 	else
 	{
+		bFrameBlinking = bFrameBright = false;
 		ShownText.Reset();
 		bChannelVisible = false;
 		bTwin = false;
@@ -207,6 +215,7 @@ void UTextChannelWidget::Bind(UTextChannelComponent* InChannel)
 		Old->OnVisibilityChanged.RemoveDynamic(this, &UTextChannelWidget::HandleVisibilityChanged);
 		Old->OnCellsUpdated.RemoveDynamic(this, &UTextChannelWidget::HandleCellsUpdated);
 		Old->OnMessageStarted.RemoveDynamic(this, &UTextChannelWidget::HandleMessageStarted);
+		Old->OnFrameBlink.RemoveDynamic(this, &UTextChannelWidget::HandleFrameBlink);
 	}
 	Channel = InChannel;
 	if (InChannel)
@@ -215,6 +224,7 @@ void UTextChannelWidget::Bind(UTextChannelComponent* InChannel)
 		InChannel->OnVisibilityChanged.AddUniqueDynamic(this, &UTextChannelWidget::HandleVisibilityChanged);
 		InChannel->OnCellsUpdated.AddUniqueDynamic(this, &UTextChannelWidget::HandleCellsUpdated);
 		InChannel->OnMessageStarted.AddUniqueDynamic(this, &UTextChannelWidget::HandleMessageStarted);
+		InChannel->OnFrameBlink.AddUniqueDynamic(this, &UTextChannelWidget::HandleFrameBlink);
 	}
 }
 
@@ -227,6 +237,13 @@ void UTextChannelWidget::HandleTextUpdated(const FString& VisibleText)
 void UTextChannelWidget::HandleVisibilityChanged(bool bVisible)
 {
 	bChannelVisible = bVisible;
+	Refresh();
+}
+
+void UTextChannelWidget::HandleFrameBlink(bool bBlinking, bool bBright)
+{
+	bFrameBlinking = bBlinking;
+	bFrameBright = bBlinking && bBright;
 	Refresh();
 }
 
@@ -384,9 +401,47 @@ void UTextChannelWidget::Refresh()
 	}
 	if (Border_Text)
 	{
-		// The empty box is not drawn in the instant between a message's start and its first character.
-		Border_Text->SetVisibility(IsShown() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
+		// The empty box is not drawn in the instant between a message's start and its first character. Brief 58: a blink of
+		// the frame draws it, alone and empty when no message is shown (its row hidden, the size box giving it a size).
+		Border_Text->SetVisibility(IsFrameShown() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
+		const bool bBright = IsFrameBright();
+		if (bBright != bBrushBright)
+		{
+			bBrushBright = bBright;
+			const FStdUIStyle& Style = StdUIStyle::Get();
+			Border_Text->SetBrush(bBright ? StdUIStyle::MakeFrameBrush(BackdropColor, UTheLastShiftSettings::Get()->ExitHoldBlinkColor, Style.FrameThickness, Style.CornerCut)
+										  : StdUIStyle::MakeBoxBrush(BackdropColor));
+		}
 	}
+	const bool bAlone = IsShowingFrameAlone();
+	if (Box_Message)
+	{
+		Box_Message->SetVisibility(bAlone ? ESlateVisibility::Hidden : ESlateVisibility::Visible);
+	}
+	if (SizeBox_Box)
+	{
+		if (bAlone)
+		{
+			SizeBox_Box->SetMinDesiredWidth(FMath::Clamp(MaxWidth, 100.f, 1200.f) * 0.5f);
+			SizeBox_Box->SetMinDesiredHeight(FMath::RoundToFloat(FMath::Clamp(FontSize, 8, 48) * 1.4f));
+		}
+		else
+		{
+			SizeBox_Box->ClearMinDesiredWidth();
+			SizeBox_Box->ClearMinDesiredHeight();
+		}
+	}
+}
+
+FBox2D UTextChannelWidget::GetFrameRect() const
+{
+	if (!Border_Text || !IsFrameShown())
+	{
+		return FBox2D(ForceInit);
+	}
+	const FGeometry& Geometry = Border_Text->GetCachedGeometry();
+	const FVector2D TopLeft = Geometry.GetAbsolutePosition();
+	return FBox2D(TopLeft, TopLeft + Geometry.GetAbsoluteSize());
 }
 
 bool UTextChannelWidget::IsShown() const

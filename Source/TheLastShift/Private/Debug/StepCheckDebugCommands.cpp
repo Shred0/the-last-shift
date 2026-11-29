@@ -3,12 +3,13 @@
 // Brief 54, the engineer's steps and the creaks of the open spaces. tls.StepCheck (an area with an open segment and a closed
 // corridor: Area1_Hull; PIE; not with a Quit argument) reads the audio's record and its live values:
 //
-// - The steps (criterion 2), in a closed corridor: the pawn walked 6.1 m on the floor at its walking speed asks for 8 steps,
-//   one each StepStrideCm within a frame's travel, each pitch and volume inside its spread and not all equal; none standing
+// - The steps (criterion 2), in a closed corridor: the pawn walked 6.1 m on the floor at its walking speed asks for one step
+//   each StepStrideCm (Brief 58: 160 cm, 3 steps; 75 cm and 8 before) within a frame's travel, the steps the stride at the
+//   walking speed apart in time within a frame (0.40 s), each pitch and volume inside its spread and not all equal; none standing
 //   still for 2 s, in the air (launched, walking), behind the pause menu (input given and the pawn's travel announced) and
 //   under a travel screen (the same, through a real travel to the same map, last); while Stopped at StepStoppedVolume of
 //   their volume through the low-pass at StepStoppedLowPassHz (the record and the playing component's filter), at the Resume
-//   at their own again; values set for the session followed (stride 100 cm, 0.3, 1200 Hz); the slot emptied for the session:
+//   at their own again (walks of two strides and 20 cm, 2 steps; 1.6 m before); values set for the session followed (stride 100 cm, 0.3, 1200 Hz); the slot emptied for the session:
 //   asked for, nothing played, nothing failing.
 // - The creaks (criterion 3): in an open segment, Normal time, the waits at 1 and 2 s for the session: over 20 s between 9
 //   and 21 creaks, each wait inside its bounds (two frames), each from a point between CreakNearM and CreakFarM, each one of
@@ -114,6 +115,8 @@ namespace StepCheck
 		int32 Seen = 0;
 		double MarkReal = 0.0;
 		TArray<float> StepTravel;
+		/** Brief 58: the world's time of the frame each step was asked for. */
+		TArray<double> StepTimes;
 		int32 AirSteps = 0;
 		int32 TransitionSteps = 0;
 		int32 TransitionFrames = 0;
@@ -216,6 +219,7 @@ namespace StepCheck
 		GRun.Seen = GRun.Mark;
 		GRun.MarkReal = FPlatformTime::Seconds();
 		GRun.StepTravel.Reset();
+	GRun.StepTimes.Reset();
 		GRun.StepFilters.Reset();
 		GRun.AirSteps = 0;
 	}
@@ -346,6 +350,12 @@ namespace StepCheck
 	}
 
 	/** The corridor's way with room for Distance from where the pawn stands (forward, else back). */
+	/** Brief 58: two of the settings' strides and 20 cm: a walk that asks for 2 steps at any stride (1.6 m at 75 cm before). */
+	static float TwoStrides()
+	{
+		return Settings().GetStepStrideCm() * 2.f + 20.f;
+	}
+
 	static FVector CorridorWay(float Distance)
 	{
 		const ATestLidarCharacter* P = Pawn();
@@ -390,6 +400,7 @@ namespace StepCheck
 					continue;
 				}
 				GRun.StepTravel.Add(Walk.Travelled);
+				GRun.StepTimes.Add(P && P->GetWorld() ? P->GetWorld()->GetTimeSeconds() : 0.0);
 				const UAudioComponent* C = A->GetLastStepComponent();
 				GRun.StepFilters.Add(TPair<bool, float>(C && C->bEnableLowPassFilter, C ? C->LowPassFilterFrequency : 0.f));
 				GRun.AirSteps += P && P->GetCharacterMovement()->IsFalling() ? 1 : 0;
@@ -584,8 +595,23 @@ namespace StepCheck
 			const float Speed = P ? P->GetCharacterMovement()->MaxWalkSpeed : 0.f;
 			Note(FString::Printf(TEXT("WALK the pawn's walking speed %.0f cm/s: %.2f steps a second at the stride %.0f cm; the walk %.1f cm, the largest frame's travel %.1f cm"), Speed,
 				Speed / Stride, Stride, GRun.Walk.Travelled, GRun.Walk.MaxFrameTravel));
-			Check(Steps.Num() == 8, FString::Printf(TEXT("2 walk: %.1f m walked on the floor at the walking speed asks for 8 steps (%d)"), GRun.Walk.Travelled / 100.f, Steps.Num()));
+			// Brief 58: the count follows the settings' stride (8 at 75 cm before; 3 at 160 cm), and the steps' spacing in time
+			// is the stride at the walking speed (0.40 s at 160 cm and 400 cm/s) within a frame.
+			const int32 Expected = FMath::FloorToInt(GRun.Walk.Travelled / Stride);
+			Check(Steps.Num() == Expected && Expected >= 3, FString::Printf(TEXT("2 walk: %.1f m walked on the floor at the walking speed asks for %d steps at the stride %.0f cm (%d)"),
+				GRun.Walk.Travelled / 100.f, Expected, Stride, Steps.Num()));
 			Check(bPlaced, FString::Printf(TEXT("2 walk: one step each %.0f cm within a frame's travel (%.1f cm): at %s cm"), Stride, Margin, *Where));
+			const double Spacing = Speed > 0.f ? Stride / Speed : 0.0;
+			const double FrameTime = Speed > 0.f ? (GRun.Walk.MaxFrameTravel + 1.f) / Speed : 0.0;
+			bool bSpaced = GRun.StepTimes.Num() >= 2 && Spacing > 0.0;
+			FString Gaps;
+			for (int32 K = 1; K < GRun.StepTimes.Num(); ++K)
+			{
+				const double Gap = GRun.StepTimes[K] - GRun.StepTimes[K - 1];
+				bSpaced &= FMath::Abs(Gap - Spacing) <= FrameTime + 0.002;
+				Gaps += FString::Printf(TEXT("%s%.3f"), Gaps.IsEmpty() ? TEXT("") : TEXT(" "), Gap);
+			}
+			Check(bSpaced, FString::Printf(TEXT("2 walk: the steps %.3f s apart at the walking speed (the stride over %.0f cm/s) within a frame (%.3f s): %s s"), Spacing, Speed, FrameTime, *Gaps));
 			CheckSpread(TEXT("2 walk"), Steps, A.GetVolume(EGameSound::Step), 0.f);
 			return 0.f;
 		}));
@@ -627,34 +653,34 @@ namespace StepCheck
 			Check(StdPC() && StdPC()->ResumeGame(), TEXT("2 menu: the pause menu closes"));
 			return 0.5f;
 		}));
-		S.Add(Do(TEXT("2 stopped: Stop, then walk 1.6 m"), []()
+		S.Add(Do(TEXT("2 stopped: Stop, then walk two strides and 20 cm"), []()
 		{
 			StopTime();
 			MarkNow();
-			StartWalk(CorridorWay(160.f), 160.f);
+			StartWalk(CorridorWay(TwoStrides()), TwoStrides());
 			return 0.f;
 		}));
 		S.Add(WaitFor(TEXT("2 stopped: the walk ends"), []() { return !GRun.Walk.bActive; }, 6.f, []()
 		{
 			const FGameAudio& A = Settings();
 			const TArray<FGameSoundRequest> Steps = Since(EGameSound::Step, GRun.Mark);
-			Check(IsStopped() && Steps.Num() == 2, FString::Printf(TEXT("2 stopped: 1.6 m walked while Stopped asks for 2 steps (%d)"), Steps.Num()));
+			Check(IsStopped() && Steps.Num() == 2, FString::Printf(TEXT("2 stopped: %.1f m walked while Stopped asks for 2 steps (%d)"), TwoStrides() / 100.f, Steps.Num()));
 			CheckSpread(TEXT("2 stopped"), Steps, A.GetVolume(EGameSound::Step) * A.GetStepStoppedVolume(), A.GetStepStoppedLowPassHz());
 			CheckFilters(TEXT("2 stopped"), true, A.GetStepStoppedLowPassHz());
 			ResumeTime();
 			return 0.5f;
 		}));
-		S.Add(Do(TEXT("2 resumed: walk 1.6 m"), []()
+		S.Add(Do(TEXT("2 resumed: walk two strides and 20 cm"), []()
 		{
 			MarkNow();
-			StartWalk(CorridorWay(160.f), 160.f);
+			StartWalk(CorridorWay(TwoStrides()), TwoStrides());
 			return 0.f;
 		}));
 		S.Add(WaitFor(TEXT("2 resumed: the walk ends"), []() { return !GRun.Walk.bActive; }, 6.f, []()
 		{
 			const FGameAudio& A = Settings();
 			const TArray<FGameSoundRequest> Steps = Since(EGameSound::Step, GRun.Mark);
-			Check(!IsStopped() && Steps.Num() == 2, FString::Printf(TEXT("2 resumed: after the Resume 1.6 m asks for 2 steps (%d)"), Steps.Num()));
+			Check(!IsStopped() && Steps.Num() == 2, FString::Printf(TEXT("2 resumed: after the Resume %.1f m asks for 2 steps (%d)"), TwoStrides() / 100.f, Steps.Num()));
 			CheckSpread(TEXT("2 resumed"), Steps, A.GetVolume(EGameSound::Step), 0.f);
 			CheckFilters(TEXT("2 resumed"), false, 0.f);
 			return 0.f;
@@ -694,7 +720,7 @@ namespace StepCheck
 			GEngine->Exec(W(), TEXT("tls.Audio.Set Step Empty"));
 			GRun.StepBefore = Audio() ? Audio()->GetLastStepComponent() : nullptr;
 			MarkNow();
-			StartWalk(CorridorWay(160.f), 160.f);
+			StartWalk(CorridorWay(TwoStrides()), TwoStrides());
 			return 0.f;
 		}));
 		S.Add(WaitFor(TEXT("2 empty: the walk ends"), []() { return !GRun.Walk.bActive; }, 6.f, []()

@@ -23,6 +23,22 @@
 
 DEFINE_LOG_CATEGORY(LogRun);
 
+void URunSubsystem::SetExitHoldAndHintsOff(bool bOff, const FString& Why)
+{
+	if (bOff == bExitHoldAndHintsOff)
+	{
+		return;
+	}
+	bExitHoldAndHintsOff = bOff;
+	UE_LOG(LogRun, Log, TEXT("Run: the exits' hold while a line is said and the Stop and Scan hints are %s (%s)."), bOff ? TEXT("off") : TEXT("on"), *Why);
+}
+
+bool URunSubsystem::AreExitHoldAndHintsOffFor(const UObject* WorldContext)
+{
+	const URunSubsystem* Run = Get(WorldContext);
+	return Run && Run->AreExitHoldAndHintsOff();
+}
+
 URunSubsystem* URunSubsystem::Get(const UObject* WorldContext)
 {
 	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;

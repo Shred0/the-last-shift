@@ -9,12 +9,35 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Debug/TestLidarCharacter.h"
+#include "Engine/DataTable.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Flow/StdFlowSubsystem.h"
+#include "Run/HomeAIComponent.h"
+#include "Run/RunSceneSubsystem.h"
+#include "Run/RunSubsystem.h"
+#include "Run/TheLastShiftSettings.h"
+#include "Scan/ScanDirectorComponent.h"
+#include "TextChannel/TextChannelComponent.h"
 #include "TheLastShift.h"
+#include "Time/HomeStateSubsystem.h"
 #include "Time/TimeStateSubsystem.h"
 #include "UI/StdKeyPromptWidget.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(FlashlightHintWidget)
+
+namespace FlashlightHintImpl
+{
+	static const TCHAR* KindName(EKeyHintKind Kind)
+	{
+		switch (Kind)
+		{
+		case EKeyHintKind::StopTime: return TEXT("Stop hint");
+		case EKeyHintKind::Scan: return TEXT("Scan hint");
+		default: return TEXT("Flashlight hint");
+		}
+	}
+}
 
 bool UFlashlightHintWidget::Initialize()
 {
@@ -42,11 +65,17 @@ void UFlashlightHintWidget::NativeConstruct()
 	if (KeyPrompt)
 	{
 		KeyPrompt->SetInputAction(FlashlightAction);
-		KeyPrompt->SetLabel(Label);
+		KeyPrompt->SetLabel(GetLabel());
 	}
 	bShown = true; // so that the first SetShown(false) applies
 	SetShown(false);
 	Refresh();
+}
+
+void UFlashlightHintWidget::NativeDestruct()
+{
+	UnbindEvents();
+	Super::NativeDestruct();
 }
 
 void UFlashlightHintWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
@@ -57,6 +86,11 @@ void UFlashlightHintWidget::NativeTick(const FGeometry& MyGeometry, float InDelt
 
 void UFlashlightHintWidget::SetFlashlightAction(const UInputAction* InAction)
 {
+	SetAction(InAction);
+}
+
+void UFlashlightHintWidget::SetAction(const UInputAction* InAction)
+{
 	FlashlightAction = InAction;
 	if (KeyPrompt)
 	{
@@ -64,10 +98,34 @@ void UFlashlightHintWidget::SetFlashlightAction(const UInputAction* InAction)
 	}
 }
 
+void UFlashlightHintWidget::SetKind(EKeyHintKind InKind)
+{
+	Kind = InKind;
+	if (KeyPrompt)
+	{
+		KeyPrompt->SetLabel(GetLabel());
+	}
+}
+
+FText UFlashlightHintWidget::GetLabel() const
+{
+	switch (Kind)
+	{
+	case EKeyHintKind::StopTime: return StopTimeLabel;
+	case EKeyHintKind::Scan: return ScanLabel;
+	default: return Label;
+	}
+}
+
 void UFlashlightHintWidget::Activate()
 {
 	if (HintState != EFlashlightHintState::Idle)
 	{
+		return;
+	}
+	if (Kind != EKeyHintKind::Flashlight)
+	{
+		ActivateKeyHint(TEXT("asked for"));
 		return;
 	}
 	HintState = IsOwnerFlashlightOn() ? EFlashlightHintState::Done : EFlashlightHintState::Active;
@@ -110,6 +168,11 @@ void UFlashlightHintWidget::Refresh()
 	{
 		return;
 	}
+	if (Kind != EKeyHintKind::Flashlight)
+	{
+		RefreshKeyHint();
+		return;
+	}
 	if (HintState == EFlashlightHintState::Active && IsOwnerFlashlightOn())
 	{
 		HintState = EFlashlightHintState::Done;
@@ -119,6 +182,231 @@ void UFlashlightHintWidget::Refresh()
 	const UTimeStateSubsystem* TimeState = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
 	const bool bStill = TimeState && (TimeState->IsStopped() || TimeState->IsRunFrozen());
 	SetShown(HintState == EFlashlightHintState::Active && !bStill);
+}
+
+// --- Brief 58: the Stop and Scan hints ---
+
+bool UFlashlightHintWidget::IsKeyHintMap() const
+{
+	const UWorld* World = GetWorld();
+	return World && URunSubsystem::GetActIndexOf(World) == 1 && !URunSubsystem::AreExitHoldAndHintsOffFor(World);
+}
+
+bool UFlashlightHintWidget::IsCovered() const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return true;
+	}
+	const UTimeStateSubsystem* TimeState = World->GetSubsystem<UTimeStateSubsystem>();
+	const UGameInstance* GameInstance = World->GetGameInstance();
+	const UStdFlowSubsystem* Flow = GameInstance ? GameInstance->GetSubsystem<UStdFlowSubsystem>() : nullptr;
+	const URunSceneSubsystem* Scenes = GameInstance ? GameInstance->GetSubsystem<URunSceneSubsystem>() : nullptr;
+	const UHomeStateSubsystem* Home = UHomeStateSubsystem::Get(World);
+	return (TimeState && TimeState->IsRunFrozen()) || (Flow && Flow->IsTransitioning()) || (Scenes && Scenes->IsSceneScreenOpen()) || (Home && Home->IsRunLost());
+}
+
+void UFlashlightHintWidget::BindEvents()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	if (!BoundTimeState.IsValid())
+	{
+		if (UTimeStateSubsystem* TimeState = World->GetSubsystem<UTimeStateSubsystem>())
+		{
+			TimeState->OnTimeStateChanged.AddUniqueDynamic(this, &UFlashlightHintWidget::HandleTimeStateChanged);
+			BoundTimeState = TimeState;
+		}
+	}
+	if (Kind == EKeyHintKind::Scan && !BoundDirector.IsValid())
+	{
+		const APawn* Pawn = GetOwningPlayerPawn();
+		if (UScanDirectorComponent* Director = Pawn ? Pawn->FindComponentByClass<UScanDirectorComponent>() : nullptr)
+		{
+			Director->OnScanReady.AddUniqueDynamic(this, &UFlashlightHintWidget::HandleScanReady);
+			BoundDirector = Director;
+		}
+	}
+}
+
+void UFlashlightHintWidget::UnbindEvents()
+{
+	if (UTimeStateSubsystem* TimeState = BoundTimeState.Get())
+	{
+		TimeState->OnTimeStateChanged.RemoveDynamic(this, &UFlashlightHintWidget::HandleTimeStateChanged);
+	}
+	BoundTimeState.Reset();
+	if (UScanDirectorComponent* Director = BoundDirector.Get())
+	{
+		Director->OnScanReady.RemoveDynamic(this, &UFlashlightHintWidget::HandleScanReady);
+	}
+	BoundDirector.Reset();
+}
+
+void UFlashlightHintWidget::RefreshKeyHint()
+{
+	BindEvents();
+	const UWorld* World = GetWorld();
+	const UTimeStateSubsystem* TimeState = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	const bool bStopped = TimeState && TimeState->IsStopped();
+	if (!IsKeyHintMap())
+	{
+		SetShown(false);
+		return;
+	}
+	if (Kind == EKeyHintKind::StopTime)
+	{
+		if (bStopped && !bStoppedOnce)
+		{
+			bStoppedOnce = true;
+		}
+		if (HintState == EFlashlightHintState::Idle)
+		{
+			WatchStopRow();
+		}
+		if (HintState == EFlashlightHintState::Active && bStoppedOnce)
+		{
+			HintState = EFlashlightHintState::Done;
+			UE_LOG(LogTheLastShift, Log, TEXT("Stop hint: done, the player stopped time."));
+		}
+		SetShown(HintState == EFlashlightHintState::Active && !bStopped && !IsCovered());
+		return;
+	}
+	// The Scan hint: shown while Stopped once the scan is ready again (HandleScanReady), until a scan fired with the key.
+	SetShown(HintState == EFlashlightHintState::Active && bStopped && !IsCovered());
+}
+
+void UFlashlightHintWidget::WatchStopRow()
+{
+	const APawn* Pawn = GetOwningPlayerPawn();
+	const UTextChannelComponent* Channel = Pawn ? Pawn->FindComponentByClass<UTextChannelComponent>() : nullptr;
+	const UHomeAIComponent* HomeAI = Pawn ? Pawn->FindComponentByClass<UHomeAIComponent>() : nullptr;
+	if (!Channel || !HomeAI || !HomeAI->HasSaidAreaStart())
+	{
+		return;
+	}
+	if (!bTargetResolved)
+	{
+		bTargetResolved = true;
+		const FName Row = UTheLastShiftSettings::Get()->StopHintRow;
+		const UDataTable* Table = Channel->GetMessageTable();
+		if (!Row.IsNone() && Table && Table->GetRowMap().Contains(Row))
+		{
+			TargetRow = Row;
+		}
+		else
+		{
+			const TArray<FName> Rows = UTextChannelComponent::FindRows(Table, ETextTrigger::AreaStart, 1);
+			if (Rows.IsEmpty())
+			{
+				ActivateKeyHint(TEXT("area 1 has no AreaStart row"));
+				return;
+			}
+			TargetRow = Rows.Last();
+			UE_LOG(LogTheLastShift, Log, TEXT("Stop hint: no row %s in the message table: it waits for the last AreaStart row, %s."), *Row.ToString(), *TargetRow.ToString());
+		}
+	}
+	if (Channel->GetCurrentRowName() == TargetRow)
+	{
+		bTargetSeen = true;
+		if (Channel->IsCurrentTypedOut())
+		{
+			ActivateKeyHint(*FString::Printf(TEXT("%s typed out"), *TargetRow.ToString()));
+		}
+		return;
+	}
+	if (bTargetSeen)
+	{
+		ActivateKeyHint(*FString::Printf(TEXT("%s said"), *TargetRow.ToString()));
+		return;
+	}
+	if (Channel->IsQueued(TargetRow))
+	{
+		bTargetQueuedSeen = true;
+		return;
+	}
+	if (bTargetQueuedSeen)
+	{
+		// It left the queue without being shown (dropped at Silent): when it would have been said.
+		ActivateKeyHint(*FString::Printf(TEXT("%s dropped when it would have been said"), *TargetRow.ToString()));
+		return;
+	}
+	if (Channel->IsTypedOut())
+	{
+		// Never queued (refused by a full queue): once what was queued before it is said.
+		ActivateKeyHint(*FString::Printf(TEXT("%s never queued, the rows before it said"), *TargetRow.ToString()));
+	}
+}
+
+void UFlashlightHintWidget::ActivateKeyHint(const TCHAR* Why)
+{
+	if (HintState != EFlashlightHintState::Idle)
+	{
+		return;
+	}
+	if (Kind == EKeyHintKind::StopTime && bStoppedOnce)
+	{
+		HintState = EFlashlightHintState::Done;
+		UE_LOG(LogTheLastShift, Log, TEXT("Stop hint: not shown (%s), the player has already stopped time."), Why);
+		return;
+	}
+	HintState = EFlashlightHintState::Active;
+	UE_LOG(LogTheLastShift, Log, TEXT("%s: active (%s)."), FlashlightHintImpl::KindName(Kind), Why);
+	RefreshKeyHint();
+}
+
+void UFlashlightHintWidget::HandleScanReady()
+{
+	const UWorld* World = GetWorld();
+	const UTimeStateSubsystem* TimeState = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	if (Kind != EKeyHintKind::Scan || HintState != EFlashlightHintState::Idle || !IsKeyHintMap() || !TimeState || !TimeState->IsStopped())
+	{
+		return;
+	}
+	ActivateKeyHint(TEXT("the scan is ready again while Stopped"));
+}
+
+void UFlashlightHintWidget::HandleTimeStateChanged(ETimeState NewState, ETimeState OldState, EStopExitReason Reason)
+{
+	if (Kind == EKeyHintKind::StopTime && NewState == ETimeState::Stopped)
+	{
+		bStoppedOnce = true;
+		RefreshKeyHint();
+	}
+	else if (Kind == EKeyHintKind::Scan && NewState == ETimeState::Normal && HintState == EFlashlightHintState::Active)
+	{
+		// Hidden at a Resume: shown again the next time the scan is ready while Stopped.
+		HintState = EFlashlightHintState::Idle;
+		UE_LOG(LogTheLastShift, Log, TEXT("Scan hint: hidden at the Resume, no scan fired with the key yet."));
+		RefreshKeyHint();
+	}
+}
+
+void UFlashlightHintWidget::NotifyScanFiredByKey()
+{
+	if (Kind != EKeyHintKind::Scan || HintState == EFlashlightHintState::Done || !IsKeyHintMap())
+	{
+		return;
+	}
+	HintState = EFlashlightHintState::Done;
+	UE_LOG(LogTheLastShift, Log, TEXT("Scan hint: done, the player fired a scan with the key."));
+	RefreshKeyHint();
+}
+
+void UFlashlightHintWidget::ResetForTests()
+{
+	HintState = EFlashlightHintState::Idle;
+	bStoppedOnce = false;
+	bTargetResolved = false;
+	TargetRow = NAME_None;
+	bTargetSeen = false;
+	bTargetQueuedSeen = false;
+	FirstShownReal = -1.0;
+	SetShown(false);
 }
 
 void UFlashlightHintWidget::SetShown(bool bInShown)
@@ -149,5 +437,5 @@ FString UFlashlightHintWidget::GetShownText() const
 	{
 		return FString();
 	}
-	return FString::Printf(TEXT("[%s] %s"), KeyPrompt ? *KeyPrompt->GetKeyText().ToString() : TEXT("?"), *Label.ToString());
+	return FString::Printf(TEXT("[%s] %s"), KeyPrompt ? *KeyPrompt->GetKeyText().ToString() : TEXT("?"), *GetLabel().ToString());
 }

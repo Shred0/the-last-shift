@@ -225,6 +225,22 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Run|Archive")
 	FOnSuitArchiveChanged OnArchiveChanged;
 
+	// --- The tests' switch (Brief 58) ---
+
+	/**
+	 * Off: no area exit is held while the text channel speaks and the suit shows neither the Stop hint nor the Scan hint, for
+	 * this game instance (the play session). The tests' hook switches it off at a play session's first tls.* command that is
+	 * not one of this brief's or the developer's; it comes back with the next play session, or with tls.HoldAndHints.Live 1.
+	 * Not saved, never in a snapshot.
+	 */
+	void SetExitHoldAndHintsOff(bool bOff, const FString& Why);
+
+	UFUNCTION(BlueprintPure, Category = "Run|Tests")
+	bool AreExitHoldAndHintsOff() const { return bExitHoldAndHintsOff; }
+
+	/** For a world: the switch of its game instance's run (false without one). */
+	static bool AreExitHoldAndHintsOffFor(const UObject* WorldContext);
+
 	// --- The entity ---
 
 	/** The entity has been found in this run: its points show in ScanColors.Entity, before that in ScanColors.Scan. */
@@ -354,6 +370,8 @@ public:
 	float GetLastTravelMinCoveredSeconds() const { return LastTravelMinCovered; }
 
 private:
+	bool bExitHoldAndHintsOff = false;
+
 	bool TravelTo(const TSoftObjectPtr<UWorld>& Level, bool bMainMenu, const FString& What);
 
 	/**

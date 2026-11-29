@@ -71,7 +71,56 @@ void UTextChannelComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	const double Now = World->GetRealTimeSeconds();
 	const float Step = LastRealTime >= 0.0 ? static_cast<float>(Now - LastRealTime) : 0.f;
 	LastRealTime = Now;
+	UpdateFrameBlink(Now);
 	AdvanceSeconds(FMath::Clamp(Step, 0.f, TextChannelImpl::MaxStep));
+}
+
+bool UTextChannelComponent::BlinkFrame()
+{
+	const UWorld* World = GetWorld();
+	if (bFrameBlinking || !World)
+	{
+		return false;
+	}
+	bFrameBlinking = true;
+	bFrameBright = true;
+	FrameBlinkStartReal = World->GetRealTimeSeconds();
+	UE_LOG(LogTextChannel, Log, TEXT("%s: the frame blinks (%.2f s, %.1f a second)."), *GetName(), UTheLastShiftSettings::Get()->GetExitHoldBlinkSeconds(),
+		UTheLastShiftSettings::Get()->GetExitHoldBlinksPerSecond());
+	OnFrameBlink.Broadcast(true, true);
+	return true;
+}
+
+double UTextChannelComponent::GetFrameBlinkSeconds() const
+{
+	const UWorld* World = GetWorld();
+	return bFrameBlinking && World ? World->GetRealTimeSeconds() - FrameBlinkStartReal : -1.0;
+}
+
+void UTextChannelComponent::UpdateFrameBlink(double NowReal)
+{
+	if (!bFrameBlinking)
+	{
+		return;
+	}
+	const UTheLastShiftSettings* Settings = UTheLastShiftSettings::Get();
+	const double Elapsed = NowReal - FrameBlinkStartReal;
+	if (Elapsed >= Settings->GetExitHoldBlinkSeconds())
+	{
+		bFrameBlinking = false;
+		bFrameBright = false;
+		UE_LOG(LogTextChannel, Log, TEXT("%s: the frame's blink ended."), *GetName());
+		OnFrameBlink.Broadcast(false, false);
+		return;
+	}
+	// Each blink: its bright half first, then the frame's own colour.
+	const double BlinkPhase = FMath::Frac(Elapsed * Settings->GetExitHoldBlinksPerSecond());
+	const bool bBright = BlinkPhase < 0.5;
+	if (bBright != bFrameBright)
+	{
+		bFrameBright = bBright;
+		OnFrameBlink.Broadcast(true, bBright);
+	}
 }
 
 void UTextChannelComponent::SetMessageTable(UDataTable* InTable)
