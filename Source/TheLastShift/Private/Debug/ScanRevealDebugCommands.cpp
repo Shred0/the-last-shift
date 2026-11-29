@@ -1076,7 +1076,7 @@ namespace ScanRevealDebug
 						const FVector Toward = (T - Player).GetSafeNormal2D();
 						const FVector Side = FVector::CrossProduct(FVector::UpVector, Toward);
 						bool bPlaced = false;
-						FVector Residue;
+						FVector Residue = Player;
 						for (const float Along : { 0.5f, 0.4f, 0.6f })
 						{
 							for (const float Across : { 80.f, -80.f, 40.f, -40.f })

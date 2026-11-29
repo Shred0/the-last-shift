@@ -678,6 +678,9 @@ namespace LampDebug
 		return R;
 	}
 
+	// tls.Lamp.Place names and files the fixtures it places (actor labels, outliner folders): editor-only calls. Outside the
+	// editor the command is not registered, as tls.Chamber.Build is not.
+#if WITH_EDITOR
 	static void Place(const TArray<FString>& Args, UWorld*)
 	{
 		const bool bDry = Args.Contains(TEXT("dry"));
@@ -897,6 +900,7 @@ namespace LampDebug
 		TEXT("tls.Lamp.Place"),
 		TEXT("tls.Lamp.Place [dry]: (editor, a hand-built map open, no play session) gives every light of a light group a fixture: under a ceiling, the bar (narrow space) or the panel on it, the light moved into it 30 cm at most; else a panel hanging at the light from a drop post up to the ceiling (at most 6 m, crossing nothing, the panel 2.3 m or more over the floor), the light kept in place; a light that cannot be served is listed with its ceiling's height and keeps its place. In Prologue_Arrival also the hangar's dead wall lights every 8 m. Puts back what its last run did first; dry changes nothing. Save the map after."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&Place));
+#endif
 
 	// ---------------------------------------------------------------------------------------------------------------
 	// tls.Lamp.Report, tls.Lamp.Level
@@ -1063,6 +1067,42 @@ namespace LampCheck
 	static void StopTime() { if (UTimeStateSubsystem* T = TS(); T && !T->IsStopped()) { T->Stop(); } }
 	static void ResumeTime() { if (UTimeStateSubsystem* T = TS(); T && T->IsStopped()) { T->Resume(); } }
 	static bool IsFlashlightOn() { const ATestLidarCharacter* C = Cast<ATestLidarCharacter>(Pawn()); return C && C->IsFlashlightOn(); }
+
+	/** The area's group of lights (beacons left out), the one the group's checks pay; null where the area has none (areas 1 and 4). */
+	static ALightGroupDevice* FindGroup()
+	{
+		UWorld* World = W();
+		if (!World)
+		{
+			return nullptr;
+		}
+		for (TActorIterator<ALightGroupDevice> It(World); It; ++It)
+		{
+			if (!It->ActorHasTag(AAreaInfo::BeaconTag))
+			{
+				return *It;
+			}
+		}
+		return nullptr;
+	}
+
+	/** Whether any fixture of the map has a light (what "lit means lit" and the Stopped and scan checks look at). */
+	static bool HasFixtureWithLight()
+	{
+		UWorld* World = W();
+		if (!World)
+		{
+			return false;
+		}
+		for (TActorIterator<ALightFixture> It(World); It; ++It)
+		{
+			if (It->Light)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
 	static void Note(const FString& Text) { UE_LOG(LogTheLastShift, Display, TEXT("LampCheck   ..  %s"), *Text); }
 	static void Check(bool bOk, const FString& Text)
@@ -1437,8 +1477,16 @@ namespace LampCheck
 					: (Ceil == 2 ? *FString::Printf(TEXT("its vertical line meets %s %.0f cm above it before a ceiling"), *What, Above) : *What)));
 			}
 		}
-		Check(Lights.Num() > 0 && Ok + LeftOut == Lights.Num(), FString::Printf(TEXT("1 every light that could have a fixture has one: %d of %d lights of the light groups have their fixture's plate within 60 cm (largest %.1f cm), %d left out by the rules (LEFT OUT lines, not failures)%s%s"),
-			Ok, Lights.Num(), Largest, LeftOut, Bad.IsEmpty() ? TEXT("") : TEXT("; could and have none: "), *Bad));
+		if (Lights.Num() == 0)
+		{
+			// A map with no light of a light group (areas 1 and 4): nothing to serve, left out and not failed.
+			Note(FString::Printf(TEXT("LEFT OUT 1 every light that could have a fixture has one: %s has no light of a light group"), *MapShort(World)));
+		}
+		else
+		{
+			Check(Ok + LeftOut == Lights.Num(), FString::Printf(TEXT("1 every light that could have a fixture has one: %d of %d lights of the light groups have their fixture's plate within 60 cm (largest %.1f cm), %d left out by the rules (LEFT OUT lines, not failures)%s%s"),
+				Ok, Lights.Num(), Largest, LeftOut, Bad.IsEmpty() ? TEXT("") : TEXT("; could and have none: "), *Bad));
+		}
 		int32 LitPlates = 0, Orphans = 0;
 		for (TActorIterator<ALightFixture> It(World); It; ++It)
 		{
@@ -2166,8 +2214,16 @@ namespace LampCheck
 				G.Lit.Add(*It);
 				G.LitPoses.Add(P);
 			}
-			Check(G.Lit.Num() > 0, FString::Printf(TEXT("lit means lit: %d fixtures with a light seen from about 3 m (one of each kind found: bar %d, panel %d, wall %d)"), G.Lit.Num(),
-				bKind[0] ? 1 : 0, bKind[1] ? 1 : 0, bKind[2] ? 1 : 0));
+			if (!HasFixtureWithLight())
+			{
+				// A map whose fixtures all lack a light (areas 1 and 4: no group of lights): nothing to see lit, left out and not failed.
+				Note(FString::Printf(TEXT("LEFT OUT lit means lit: %s has no fixture with a light"), *MapShort(World)));
+			}
+			else
+			{
+				Check(G.Lit.Num() > 0, FString::Printf(TEXT("lit means lit: %d fixtures with a light seen from about 3 m (one of each kind found: bar %d, panel %d, wall %d)"), G.Lit.Num(),
+					bKind[0] ? 1 : 0, bKind[1] ? 1 : 0, bKind[2] ? 1 : 0));
+			}
 			return 0.f;
 		}));
 		// Lit means lit: up to three kinds. (Steps are added once the inventory has run: see below.)
@@ -2330,8 +2386,24 @@ namespace LampCheck
 					}));
 				}
 			}
+			else if (!HasFixtureWithLight())
+			{
+				Note(TEXT("LEFT OUT never while Stopped: no fixture with a light to see lit before the Stop"));
+				Note(TEXT("LEFT OUT never in a scan: no fixture with a light to take the two poses from"));
+			}
 			// The area: a paid group lights its fixtures at once and goes dark at the end of its powered time and at a time jump.
-			if (G.bArea)
+			// An area with no group of lights (areas 1 and 4) has nothing to pay: every check of the group is left out, not failed.
+			if (G.bArea && !FindGroup())
+			{
+				for (const TCHAR* Left : { TEXT("group: the area has a group of lights"), TEXT("group: unpaid, its fixtures dark"), TEXT("group: paid, its fixtures lit at once"),
+					TEXT("group: at the end of its powered time its fixtures dark"), TEXT("group: the Stop ends with a time jump (ForceExit Jumped)"),
+					TEXT("group: after a time jump the group off and its fixtures dark"), TEXT("group: every frame, each of its plates shown exactly when its light is"),
+					TEXT("group: the shots Group_Off and Group_On") })
+				{
+					Note(FString::Printf(TEXT("LEFT OUT %s: %s has no group of lights"), Left, *MapShort(W())));
+				}
+			}
+			if (G.bArea && FindGroup())
 			{
 				More.Add(Do(TEXT("group: sample every frame"), []()
 				{
@@ -2444,6 +2516,9 @@ namespace LampCheck
 					G.Group->PoweredSeconds = G.SavedPowered;
 					return 0.f;
 				}));
+			}
+			if (G.bArea)
+			{
 				// The shots of the dead fixtures: a corridor's under the flashlight and in a scan.
 				More.Add(Do(TEXT("dead: a corridor's"), []()
 				{
