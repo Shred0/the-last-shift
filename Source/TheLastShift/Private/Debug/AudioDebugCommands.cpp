@@ -1988,6 +1988,16 @@ namespace AudioDebug
 			UGameAudioSubsystem* Sub = UGameAudioSubsystem::Get(World);
 			UE_LOG(LogTheLastShift, Log, TEXT("tls.Audio.Report: hatch pitch %.2f, falloff %.0f cm, music fades in %.1f s / out %.1f s; music %s."), A.GetHatchPitch(),
 				A.GetWorldFalloffCm(), A.GetMusicFadeInSeconds(), A.GetMusicFadeOutSeconds(), Sub && Sub->IsMusicOn() ? TEXT("on") : TEXT("off"));
+			// Brief 54: the steps and the creaks.
+			FString CreakNames;
+			for (const TSoftObjectPtr<USoundBase>& C : A.Creaks)
+			{
+				CreakNames += (CreakNames.IsEmpty() ? TEXT("") : TEXT(", ")) + (C.IsNull() ? FString(TEXT("(empty)")) : C.GetAssetName());
+			}
+			UE_LOG(LogTheLastShift, Log, TEXT("tls.Audio.Report: steps every %.0f cm, pitch +-%.2f, volume +-%.2f, while Stopped x%.2f through %.0f Hz; creaks [%s] at volume %.2f, every %.1f to %.1f s, from %.0f to %.0f m, pitch +-%.2f, falloff %.0f cm; %s."),
+				A.GetStepStrideCm(), A.GetStepPitchSpread(), A.GetStepVolumeSpread(), A.GetStepStoppedVolume(), A.GetStepStoppedLowPassHz(), *CreakNames, A.GetCreakVolume(),
+				A.GetCreakMinSeconds(), A.GetCreakMaxSeconds(), A.GetCreakNearCm() / 100.f, A.GetCreakFarCm() / 100.f, A.GetCreakPitchSpread(), A.GetCreakFalloffCm(),
+				Sub ? (Sub->AreStepsAndCreaksOff() ? TEXT("the steps and the creaks are OFF for this session (tls.Audio.Live 1)") : TEXT("the steps and the creaks are on")) : TEXT("no game instance"));
 			if (!Sub)
 			{
 				return;
@@ -2027,7 +2037,7 @@ namespace AudioDebug
 
 	static FAutoConsoleCommandWithWorldAndArgs GAudioSetCommand(
 		TEXT("tls.Audio.Set"),
-		TEXT("tls.Audio.Set <Slot|All> Volume <V> | <Slot|All> Empty | <Slot|All> Restore | HatchPitch <P> | FalloffCm <Cm> | MusicFadeIn <s> | MusicFadeOut <s>: changes Audio for the session."),
+		TEXT("tls.Audio.Set <Slot|All> Volume <V> | <Slot|All> Empty | <Slot|All> Restore | HatchPitch <P> | FalloffCm <Cm> | MusicFadeIn <s> | MusicFadeOut <s> | StepStride <Cm> | StepPitchSpread <S> | StepVolumeSpread <S> | StepStoppedVolume <V> | StepLowPassHz <Hz> | CreakVolume <V> | CreakMin <s> | CreakMax <s> | CreakNear <m> | CreakFar <m> | CreakPitchSpread <S> | CreakFalloffCm <Cm>: changes Audio for the session."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic([](const TArray<FString>& Args, UWorld*)
 		{
 			if (Args.Num() < 2)
@@ -2041,6 +2051,19 @@ namespace AudioDebug
 			else if (What.Equals(TEXT("FalloffCm"), ESearchCase::IgnoreCase)) { MutableAudio().WorldFalloffCm = Value; }
 			else if (What.Equals(TEXT("MusicFadeIn"), ESearchCase::IgnoreCase)) { MutableAudio().MusicFadeInSeconds = Value; }
 			else if (What.Equals(TEXT("MusicFadeOut"), ESearchCase::IgnoreCase)) { MutableAudio().MusicFadeOutSeconds = Value; }
+			// Brief 54: the steps' and the creaks' values.
+			else if (What.Equals(TEXT("StepStride"), ESearchCase::IgnoreCase)) { MutableAudio().StepStrideCm = Value; }
+			else if (What.Equals(TEXT("StepPitchSpread"), ESearchCase::IgnoreCase)) { MutableAudio().StepPitchSpread = Value; }
+			else if (What.Equals(TEXT("StepVolumeSpread"), ESearchCase::IgnoreCase)) { MutableAudio().StepVolumeSpread = Value; }
+			else if (What.Equals(TEXT("StepStoppedVolume"), ESearchCase::IgnoreCase)) { MutableAudio().StepStoppedVolume = Value; }
+			else if (What.Equals(TEXT("StepLowPassHz"), ESearchCase::IgnoreCase)) { MutableAudio().StepStoppedLowPassHz = Value; }
+			else if (What.Equals(TEXT("CreakVolume"), ESearchCase::IgnoreCase)) { MutableAudio().CreakVolume = Value; }
+			else if (What.Equals(TEXT("CreakMin"), ESearchCase::IgnoreCase)) { MutableAudio().CreakMinSeconds = Value; }
+			else if (What.Equals(TEXT("CreakMax"), ESearchCase::IgnoreCase)) { MutableAudio().CreakMaxSeconds = Value; }
+			else if (What.Equals(TEXT("CreakNear"), ESearchCase::IgnoreCase)) { MutableAudio().CreakNearM = Value; }
+			else if (What.Equals(TEXT("CreakFar"), ESearchCase::IgnoreCase)) { MutableAudio().CreakFarM = Value; }
+			else if (What.Equals(TEXT("CreakPitchSpread"), ESearchCase::IgnoreCase)) { MutableAudio().CreakPitchSpread = Value; }
+			else if (What.Equals(TEXT("CreakFalloffCm"), ESearchCase::IgnoreCase)) { MutableAudio().CreakFalloffCm = Value; }
 			else
 			{
 				TArray<EGameSound> Sounds;
@@ -2064,6 +2087,24 @@ namespace AudioDebug
 				const FString Op = Args[1];
 				for (const EGameSound Sound : Sounds)
 				{
+					// Brief 54: the creaks are three sounds and one volume, not a slot.
+					if (Sound == EGameSound::Creak)
+					{
+						if (Op.Equals(TEXT("Restore"), ESearchCase::IgnoreCase) && GSavedAudio.IsSet())
+						{
+							MutableAudio().Creaks = GSavedAudio.GetValue().Creaks;
+							MutableAudio().CreakVolume = GSavedAudio.GetValue().CreakVolume;
+						}
+						else if (Op.Equals(TEXT("Empty"), ESearchCase::IgnoreCase))
+						{
+							MutableAudio().Creaks.Reset();
+						}
+						else if (Op.Equals(TEXT("Volume"), ESearchCase::IgnoreCase) && Args.Num() > 2)
+						{
+							MutableAudio().CreakVolume = FCString::Atof(*Args[2]);
+						}
+						continue;
+					}
 					if (Op.Equals(TEXT("Restore"), ESearchCase::IgnoreCase))
 					{
 						if (GSavedAudio.IsSet())

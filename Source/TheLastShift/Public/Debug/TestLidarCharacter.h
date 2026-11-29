@@ -23,6 +23,9 @@ class UTextChannelWidget;
 class USpotLightComponent;
 struct FInputActionValue;
 
+/** Brief 54: the pawn travelled DistanceCm on the ground in this frame. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPawnWalked, float, DistanceCm);
+
 /**
  * Test harness pawn for the LidarScan spike (TestLidar map only).
  * First-person movement, toggleable flashlight, time stop toggle, scan requests through the scan director, the
@@ -41,6 +44,15 @@ public:
 	ATestLidarCharacter();
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	/**
+	 * Brief 54: every frame the pawn travels on the ground (walking on a floor, never in the air, never standing still),
+	 * the distance it travelled in that frame (its horizontal speed times the frame, so a teleport is no travel). The pawn
+	 * knows nothing of what listens: the audio counts the engineer's steps from it.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Test|Movement")
+	FOnPawnWalked OnWalked;
 
 	/** The flashlight works in this map (its key toggles it). Set at BeginPlay from UTheLastShiftSettings::GetMapFlashlight. */
 	UFUNCTION(BlueprintPure, Category = "Test")
@@ -179,4 +191,8 @@ private:
 
 	/** Residue being held for, between Interact pressed and released. */
 	TWeakObjectPtr<AResidue> HeldResidue;
+
+	/** Brief 54: where the pawn stood at the end of the last frame it was on the ground (its travel is the step from there). */
+	FVector LastGroundLocation = FVector::ZeroVector;
+	bool bHasLastGroundLocation = false;
 };

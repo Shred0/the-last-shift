@@ -3,14 +3,18 @@
 #include "Audio/GameAudioSubsystem.h"
 
 #include "AudioDevice.h"
+#include "Area/AreaInfo.h"
+#include "Area/AreaTypes.h"
 #include "Audio/StdMusicSubsystem.h"
 #include "Components/AudioComponent.h"
+#include "Debug/TestLidarCharacter.h"
 #include "Energy/DoorDevice.h"
 #include "Energy/LogTerminal.h"
 #include "Energy/PowerTerminal.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
 #include "Entity/Entity.h"
 #include "Epilogue/ChamberBattery.h"
 #include "Prologue/PrologueHatch.h"
@@ -44,6 +48,8 @@ const FGameSoundSlot* FGameAudio::FindEffect(EGameSound Sound) const
 	case EGameSound::Energy: return &Energy;
 	case EGameSound::Interruption: return &Interruption;
 	case EGameSound::ChamberHum: return &ChamberHum;
+	case EGameSound::Step: return &Step;
+	// Brief 54: the creaks are three sounds with one volume (CreakVolume): no slot of their own.
 	default: return nullptr;
 	}
 }
@@ -55,6 +61,12 @@ FGameSoundSlot* FGameAudio::FindEffect(EGameSound Sound)
 
 const TSoftObjectPtr<USoundBase>& FGameAudio::GetSound(EGameSound Sound) const
 {
+	if (Sound == EGameSound::Creak)
+	{
+		// The first of the three (the record names the one drawn); none when the list is empty.
+		static const TSoftObjectPtr<USoundBase> None;
+		return Creaks.Num() > 0 ? Creaks[0] : None;
+	}
 	const FGameSoundSlot* Slot = FindEffect(Sound);
 	return Slot ? Slot->Sound : MenuMusic;
 }
@@ -66,6 +78,10 @@ TSoftObjectPtr<USoundBase>& FGameAudio::GetSound(EGameSound Sound)
 
 float FGameAudio::GetVolume(EGameSound Sound) const
 {
+	if (Sound == EGameSound::Creak)
+	{
+		return GetCreakVolume();
+	}
 	const FGameSoundSlot* Slot = FindEffect(Sound);
 	return Slot ? Slot->GetVolume() : 1.f;
 }
@@ -131,12 +147,23 @@ void UGameAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		Flow->OnStateChanged.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleFlowStateChanged);
 	}
+
+	// Brief 54: the steps' and the creaks' draws are their own streams: they take nothing from the generator's or the run's.
+	StepStream.Initialize(static_cast<int32>(FPlatformTime::Cycles()));
+	CreakStream.Initialize(static_cast<int32>(FPlatformTime::Cycles() ^ 0x5bd1e995u));
+	CreakTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UGameAudioSubsystem::TickCreaks));
 }
 
 void UGameAudioSubsystem::Deinitialize()
 {
 	ReleaseInterruption(TEXT("the game instance ends"));
 	StopHum(TEXT("the game instance ends"));
+	if (CreakTicker.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(CreakTicker);
+		CreakTicker.Reset();
+	}
+	FadeOutCreaks(0.f, TEXT("the game instance ends"));
 	FWorldDelegates::OnWorldInitializedActors.Remove(InitializedActorsHandle);
 	FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
 	UScanDirectorComponent::OnDirectorBeganPlay.Remove(DirectorBeganHandle);
@@ -213,11 +240,17 @@ void UGameAudioSubsystem::HandleWorldCleanup(UWorld* World, bool bSessionEnded, 
 		if (!Mover || Mover->GetWorld() == World)
 		{
 			HeldMovers.Remove(It->Key);
+			StopHeldMovers.Remove(It->Key);
 			MotionPlays.Remove(It->Key);
 			It.RemoveCurrent();
 		}
 	}
 	HeldComponents.RemoveAll([World](const TObjectPtr<UAudioComponent>& C) { return !C || C->GetWorld() == World; });
+	CreakComponents.RemoveAll([World](const TObjectPtr<UAudioComponent>& C) { return !IsValid(C) || C->GetWorld() == World; });
+	bInOpenSegment = false;
+	CreakPrevRunSeconds = -1.0;
+	StepTravelCm = 0.f;
+	LastWalkFrame = 0;
 	if ((HumSound && HumSound->GetWorld() == World) || (HumBattery.IsValid() && HumBattery->GetWorld() == World))
 	{
 		StopHum(TEXT("the hall's map ends"));
@@ -384,6 +417,10 @@ void UGameAudioSubsystem::BindActor(AActor* Actor)
 		Hatch->OnMotionStarted.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleMotionStarted);
 		Hatch->OnMotionEnded.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleMotionEnded);
 	}
+	if (ATestLidarCharacter* Walker = Cast<ATestLidarCharacter>(Actor))
+	{
+		Walker->OnWalked.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleWalked);
+	}
 	if (ALogTerminal* Log = Cast<ALogTerminal>(Actor))
 	{
 		Log->OnRead.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleLogRead);
@@ -436,7 +473,308 @@ void UGameAudioSubsystem::HandleTimeStateChanged(ETimeState NewState, ETimeState
 	if (NewState == ETimeState::Stopped && OldState != ETimeState::Stopped)
 	{
 		PlaySound(EGameSound::TimeStop, TEXT("Stop"));
+		// Brief 54: a motion stands still while Stopped, and so does its sound; no creak is heard in stopped time.
+		HoldMotionSoundsForStop();
+		FadeOutCreaks(UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds(), TEXT("a Stop"));
 	}
+	else if (NewState != ETimeState::Stopped && OldState == ETimeState::Stopped)
+	{
+		TakeUpMotionSoundsAfterStop();
+	}
+}
+
+// --- Brief 54: a motion's sound held by a Stop ---
+
+void UGameAudioSubsystem::HoldMotionSoundsForStop()
+{
+	const float Fade = UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds();
+	for (const TWeakObjectPtr<AActor>& Weak : HeldMovers)
+	{
+		AActor* Mover = Weak.Get();
+		UAudioComponent* Component = Mover ? MotionSounds.FindRef(Weak).Get() : nullptr;
+		if (!Component || StopHeldMovers.Contains(Weak))
+		{
+			continue;
+		}
+		StopHeldMovers.Add(Weak);
+		// The same component is kept (HeldComponents) and played again at the return: still one request for one motion.
+		if (Component->IsPlaying())
+		{
+			if (Fade > 0.f)
+			{
+				Component->FadeOut(Fade, 0.f);
+			}
+			else
+			{
+				Component->Stop();
+			}
+		}
+		UE_LOG(LogGameAudio, Log, TEXT("Audio: the motion's sound of %s is held by the Stop (faded out over %.2f s)."), *Mover->GetName(), Fade);
+	}
+}
+
+void UGameAudioSubsystem::TakeUpMotionSoundsAfterStop()
+{
+	const float FadeIn = UTheLastShiftSettings::Get()->Audio.GetMotionFadeInSeconds();
+	// The set is emptied after the loop: a component stopped by FadeIn's restart reports its end while still held.
+	for (const TWeakObjectPtr<AActor>& Weak : StopHeldMovers)
+	{
+		AActor* Mover = Weak.Get();
+		UAudioComponent* Component = Mover && HeldMovers.Contains(Weak) ? MotionSounds.FindRef(Weak).Get() : nullptr;
+		if (!Component)
+		{
+			continue;
+		}
+		if (FadeIn > 0.f)
+		{
+			Component->FadeIn(FadeIn, 1.f);
+		}
+		else
+		{
+			Component->Play();
+		}
+		UE_LOG(LogGameAudio, Log, TEXT("Audio: the motion's sound of %s goes on after the Stop (faded in over %.2f s)."), *Mover->GetName(), FadeIn);
+	}
+	StopHeldMovers.Reset();
+}
+
+// --- Brief 54: the steps ---
+
+void UGameAudioSubsystem::SetStepsAndCreaksOff(bool bOff, const FString& Why)
+{
+	if (bOff == bStepsAndCreaksOff)
+	{
+		return;
+	}
+	bStepsAndCreaksOff = bOff;
+	StepTravelCm = 0.f;
+	LastWalkFrame = 0;
+	if (bOff)
+	{
+		FadeOutCreaks(0.f, TEXT("switched off"));
+		bInOpenSegment = false;
+	}
+	UE_LOG(LogGameAudio, Log, TEXT("Audio: the steps and the creaks are %s (%s)."), bOff ? TEXT("off") : TEXT("on"), *Why);
+}
+
+void UGameAudioSubsystem::HandleWalked(float DistanceCm)
+{
+	UWorld* World = CurrentWorld();
+	const UTimeStateSubsystem* Time = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	const UStdFlowSubsystem* Flow = GetGameInstance()->GetSubsystem<UStdFlowSubsystem>();
+	const URunSceneSubsystem* Scenes = GetGameInstance()->GetSubsystem<URunSceneSubsystem>();
+	// Never while the pause menu, a travel screen or a scene holds the game (and never while the tests have them off).
+	if (bStepsAndCreaksOff || !World || DistanceCm <= 0.f || (Time && Time->IsRunFrozen()) || (Flow && Flow->IsTransitioning()) || (Scenes && Scenes->IsSceneScreenOpen()))
+	{
+		StepTravelCm = 0.f;
+		LastWalkFrame = 0;
+		return;
+	}
+	// A frame with no travel on the ground (standing still, in the air) starts the stride again.
+	if (LastWalkFrame == 0 || GFrameCounter > LastWalkFrame + 1)
+	{
+		StepTravelCm = 0.f;
+	}
+	LastWalkFrame = GFrameCounter;
+	StepTravelCm += DistanceCm;
+	const float Stride = UTheLastShiftSettings::Get()->Audio.GetStepStrideCm();
+	while (StepTravelCm >= Stride)
+	{
+		StepTravelCm -= Stride;
+		PlayStep();
+	}
+}
+
+void UGameAudioSubsystem::PlayStep()
+{
+	const FGameAudio& Audio = UTheLastShiftSettings::Get()->Audio;
+	UWorld* World = CurrentWorld();
+	const UTimeStateSubsystem* Time = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	const bool bStopped = Time && Time->IsStopped();
+	FGameSoundRequest& Request = AddRequest(EGameSound::Step, bStopped ? TEXT("step, muffled (Stopped)") : TEXT("step"));
+	const float PitchSpread = Audio.GetStepPitchSpread();
+	const float VolumeSpread = Audio.GetStepVolumeSpread();
+	Request.Pitch = 1.f + static_cast<float>(StepStream.FRandRange(-PitchSpread, PitchSpread));
+	Request.Volume = Audio.GetVolume(EGameSound::Step) * (1.f + static_cast<float>(StepStream.FRandRange(-VolumeSpread, VolumeSpread))) * (bStopped ? Audio.GetStepStoppedVolume() : 1.f);
+	Request.LowPassHz = bStopped ? Audio.GetStepStoppedLowPassHz() : 0.f;
+	USoundBase* Asset = Audio.GetSound(EGameSound::Step).LoadSynchronous();
+	Request.bHadSound = Asset != nullptr;
+	if (!Asset || !World)
+	{
+		return;
+	}
+	FAudioDevice::FCreateComponentParams Params(World);
+	Params.bPlay = false;
+	Params.bAutoDestroy = true;
+	if (UAudioComponent* Component = FAudioDevice::CreateComponent(Asset, Params))
+	{
+		// The suit's: the same wherever the player stands.
+		Component->SoundClassOverride = GameAudio::SfxClass();
+		Component->bAllowSpatialization = false;
+		Component->bIsUISound = false;
+		Component->SetVolumeMultiplier(Request.Volume);
+		Component->SetPitchMultiplier(Request.Pitch);
+		if (bStopped)
+		{
+			// Set on the component before it plays (the setters only reach a sound already playing): muffled.
+			Component->bEnableLowPassFilter = true;
+			Component->LowPassFilterFrequency = Request.LowPassHz;
+		}
+		Component->Play();
+		LastStepSound = Component;
+	}
+}
+
+// --- Brief 54: the creaks ---
+
+bool UGameAudioSubsystem::TickCreaks(float DeltaSeconds)
+{
+	CreakComponents.RemoveAll([](const TObjectPtr<UAudioComponent>& C) { return !IsValid(C) || (!C->IsPlaying() && !C->IsActive()); });
+	UWorld* World = CurrentWorld();
+	const UTimeStateSubsystem* Time = World ? World->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	const double Run = Time ? Time->GetRunSeconds() : 0.0;
+	// The run's clock: it stands still behind the pause menu; a new map's clock starts again (no step back, no leap).
+	const double Delta = CreakPrevRunSeconds >= 0.0 ? FMath::Clamp(Run - CreakPrevRunSeconds, 0.0, 0.5) : 0.0;
+	CreakPrevRunSeconds = Run;
+	const AAreaInfo* Info = World && World->IsGameWorld() ? AAreaInfo::Find(World) : nullptr;
+	const APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
+	const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
+	bool bOpen = false;
+	if (Info && Pawn && !bStepsAndCreaksOff)
+	{
+		// Which segment the pawn stands in, and whether it has a ceiling: the area's own floor rectangles (open = no ceiling).
+		const int32 Rect = Info->FindFloorRect(Pawn->GetActorLocation(), 5.f);
+		bOpen = Info->FloorRects.IsValidIndex(Rect) && Info->FloorRects[Rect].bOpen;
+	}
+	if (bOpen && !bInOpenSegment)
+	{
+		// Entering an open segment starts the wait again.
+		const FGameAudio& Audio = UTheLastShiftSettings::Get()->Audio;
+		CreakElapsedSeconds = 0.f;
+		CreakWaitSeconds = static_cast<float>(CreakStream.FRandRange(Audio.GetCreakMinSeconds(), Audio.GetCreakMaxSeconds()));
+		UE_LOG(LogGameAudio, Log, TEXT("Audio: the pawn enters an open segment: the first creak in %.2f s of Normal time."), CreakWaitSeconds);
+	}
+	bInOpenSegment = bOpen;
+	const UStdFlowSubsystem* Flow = GetGameInstance() ? GetGameInstance()->GetSubsystem<UStdFlowSubsystem>() : nullptr;
+	// Normal time only; the wait stands still while Stopped and behind the pause menu.
+	if (!bOpen || !Time || Time->IsStopped() || Time->IsRunFrozen() || (Flow && Flow->IsTransitioning()))
+	{
+		return true;
+	}
+	CreakElapsedSeconds += static_cast<float>(Delta);
+	if (CreakElapsedSeconds >= CreakWaitSeconds)
+	{
+		CreakElapsedSeconds = FMath::Max(CreakElapsedSeconds - CreakWaitSeconds, 0.f);
+		PlayCreak(Pawn->GetActorLocation());
+		const FGameAudio& Audio = UTheLastShiftSettings::Get()->Audio;
+		CreakWaitSeconds = static_cast<float>(CreakStream.FRandRange(Audio.GetCreakMinSeconds(), Audio.GetCreakMaxSeconds()));
+	}
+	return true;
+}
+
+void UGameAudioSubsystem::PlayCreak(const FVector& PawnLocation)
+{
+	const FGameAudio& Audio = UTheLastShiftSettings::Get()->Audio;
+	TArray<int32> Valid;
+	for (int32 I = 0; I < Audio.Creaks.Num(); ++I)
+	{
+		if (!Audio.Creaks[I].IsNull())
+		{
+			Valid.Add(I);
+		}
+	}
+	const float Distance = static_cast<float>(CreakStream.FRandRange(Audio.GetCreakNearCm(), Audio.GetCreakFarCm()));
+	const FVector Location = PawnLocation + CreakStream.GetUnitVector() * Distance;
+	const float Spread = Audio.GetCreakPitchSpread();
+	const float Pitch = 1.f + static_cast<float>(CreakStream.FRandRange(-Spread, Spread));
+	const int32 Variant = Valid.Num() > 0 ? Valid[CreakStream.RandRange(0, Valid.Num() - 1)] : -1;
+	FGameSoundRequest& Request = AddRequest(EGameSound::Creak, FString::Printf(TEXT("creak %d, %.1f m away"), Variant + 1, Distance / 100.f));
+	Request.bInWorld = true;
+	Request.Location = Location;
+	Request.Pitch = Pitch;
+	Request.Volume = Audio.GetCreakVolume();
+	Request.Variant = Variant;
+	USoundBase* Asset = Variant >= 0 ? Audio.Creaks[Variant].LoadSynchronous() : nullptr;
+	Request.bHadSound = Asset != nullptr;
+	UWorld* World = CurrentWorld();
+	if (!Asset || !World)
+	{
+		return;
+	}
+	FAudioDevice::FCreateComponentParams Params(World);
+	Params.SetLocation(Location);
+	Params.bPlay = false;
+	Params.bAutoDestroy = true;
+	UAudioComponent* Component = FAudioDevice::CreateComponent(Asset, Params);
+	if (!Component)
+	{
+		return;
+	}
+	// From its place, fading linearly as the doors' sounds do, over its own distance (CreakFalloffCm).
+	FSoundAttenuationSettings Attenuation;
+	Attenuation.bAttenuate = true;
+	Attenuation.bSpatialize = true;
+	Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+	Attenuation.AttenuationShapeExtents = FVector::ZeroVector;
+	Attenuation.DistanceAlgorithm = EAttenuationDistanceModel::Linear;
+	Attenuation.FalloffDistance = Audio.GetCreakFalloffCm();
+	Component->bOverrideAttenuation = true;
+	Component->AttenuationOverrides = Attenuation;
+	Component->bAllowSpatialization = true;
+	Component->SoundClassOverride = GameAudio::SfxClass();
+	Component->bIsUISound = false;
+	Component->SetWorldLocation(Location);
+	Component->SetVolumeMultiplier(Request.Volume);
+	Component->SetPitchMultiplier(Pitch);
+	Component->Play();
+	CreakComponents.Add(Component);
+}
+
+void UGameAudioSubsystem::FadeOutCreaks(float FadeSeconds, const TCHAR* Why)
+{
+	int32 Faded = 0;
+	for (const TObjectPtr<UAudioComponent>& Component : CreakComponents)
+	{
+		if (IsValid(Component) && Component->IsPlaying())
+		{
+			++Faded;
+			if (FadeSeconds > 0.f)
+			{
+				Component->FadeOut(FadeSeconds, 0.f);
+			}
+			else
+			{
+				Component->Stop();
+			}
+		}
+	}
+	if (Faded > 0)
+	{
+		UE_LOG(LogGameAudio, Log, TEXT("Audio: %d creak(s) fade out over %.2f s (%s), never taken up again."), Faded, FadeSeconds, Why);
+	}
+}
+
+int32 UGameAudioSubsystem::GetCreaksPlaying() const
+{
+	int32 N = 0;
+	for (const TObjectPtr<UAudioComponent>& Component : CreakComponents)
+	{
+		N += IsValid(Component) && Component->IsPlaying() ? 1 : 0;
+	}
+	return N;
+}
+
+TArray<UAudioComponent*> UGameAudioSubsystem::GetCreakComponents() const
+{
+	TArray<UAudioComponent*> Out;
+	for (const TObjectPtr<UAudioComponent>& Component : CreakComponents)
+	{
+		if (IsValid(Component))
+		{
+			Out.Add(Component);
+		}
+	}
+	return Out;
 }
 
 void UGameAudioSubsystem::HandleStopExited(EStopExitReason Reason, float StoppedSeconds)
@@ -512,6 +850,11 @@ void UGameAudioSubsystem::HandleMotionSoundFinished(UAudioComponent* Component)
 {
 	for (const TPair<TWeakObjectPtr<AActor>, TWeakObjectPtr<UAudioComponent>>& Pair : MotionSounds)
 	{
+		if (Pair.Value.Get() == Component && StopHeldMovers.Contains(Pair.Key))
+		{
+			// Brief 54: faded out by a Stop: kept, and played again at the return to Normal time.
+			return;
+		}
 		if (Pair.Value.Get() == Component && HeldMovers.Contains(Pair.Key))
 		{
 			// The motion's sound loops: it is never played again. It ending before its motion is a sound wave that does not
@@ -526,6 +869,7 @@ void UGameAudioSubsystem::HandleMotionSoundFinished(UAudioComponent* Component)
 void UGameAudioSubsystem::ReleaseMotionSound(AActor* Mover, float FadeSeconds, const TCHAR* Why)
 {
 	HeldMovers.Remove(Mover);
+	const bool bWasStopHeld = StopHeldMovers.Remove(Mover) > 0;
 	UAudioComponent* Component = MotionSounds.FindRef(Mover).Get();
 	FGameSoundRequest& Request = AddRequest(EGameSound::Motion, FString::Printf(TEXT("%s %s (played %d)"), *GetNameSafe(Mover), Why, MotionPlays.FindRef(Mover)));
 	Request.bStop = true;
@@ -542,6 +886,12 @@ void UGameAudioSubsystem::ReleaseMotionSound(AActor* Mover, float FadeSeconds, c
 	if (FadeSeconds > 0.f && Component->IsPlaying())
 	{
 		Component->FadeOut(FadeSeconds, 0.f);
+	}
+	else if (bWasStopHeld && !Component->IsPlaying())
+	{
+		// Brief 54: held silent by a Stop: nothing left to fade; the kept component goes.
+		HeldComponents.Remove(Component);
+		Component->DestroyComponent();
 	}
 	else
 	{
@@ -822,6 +1172,36 @@ void UGameAudioSubsystem::PlaySound(EGameSound Sound, const FString& Source)
 		Component->SetPitchMultiplier(1.f);
 		Component->Play();
 	}
+}
+
+UAudioComponent* UGameAudioSubsystem::PlayProbe(EGameSound Sound, float Pitch, const FString& Source)
+{
+	const FGameAudio& Audio = UTheLastShiftSettings::Get()->Audio;
+	FGameSoundRequest& Request = AddRequest(Sound, Source);
+	Request.Volume = Audio.GetVolume(Sound);
+	Request.Pitch = Pitch;
+	USoundBase* Asset = Audio.GetSound(Sound).LoadSynchronous();
+	Request.bHadSound = Asset != nullptr;
+	UWorld* World = CurrentWorld();
+	if (!Asset || !World)
+	{
+		return nullptr;
+	}
+	FAudioDevice::FCreateComponentParams Params(World);
+	Params.bPlay = false;
+	Params.bAutoDestroy = false;
+	UAudioComponent* Component = FAudioDevice::CreateComponent(Asset, Params);
+	if (Component)
+	{
+		Component->SoundClassOverride = GameAudio::SfxClass();
+		Component->bAllowSpatialization = false;
+		Component->bIsUISound = false;
+		Component->SetVolumeMultiplier(Request.Volume);
+		Component->SetPitchMultiplier(Pitch);
+		HeldComponents.Add(Component);
+		Component->Play();
+	}
+	return Component;
 }
 
 void UGameAudioSubsystem::PlaySoundAt(EGameSound Sound, FVector Location, float Pitch, const FString& Source)

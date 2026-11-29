@@ -917,8 +917,18 @@ enum class EGameSound : uint8
 	Energy,
 	/** A text scene goes from a line on the paradise's white to a line on black, once in a scene. */
 	Interruption,
-	/** Brief 36B: the battery's hall's hum, one loop from the battery while the hall shows (the game's one ambience). */
+	/** Brief 36B: the battery's hall's hum, one loop from the battery while the hall shows (one of the game's two ambiences). */
 	ChamberHum,
+	/**
+	 * Brief 54: one step of the engineer, every StepStrideCm the pawn travels on the ground; the suit's, muffled while
+	 * Stopped (StepStoppedVolume, StepStoppedLowPassHz).
+	 */
+	Step,
+	/**
+	 * Brief 54: a creak of the twin structure, now and then while the pawn stands in an open segment of an area, in Normal
+	 * time only; one of the three Creaks, from a place away from the player.
+	 */
+	Creak,
 	/** The main menu's looping track. */
 	MenuMusic,
 	Count UMETA(Hidden)
@@ -939,6 +949,8 @@ inline const TCHAR* LexToString(EGameSound Sound)
 	case EGameSound::Energy: return TEXT("Energy");
 	case EGameSound::Interruption: return TEXT("Interruption");
 	case EGameSound::ChamberHum: return TEXT("ChamberHum");
+	case EGameSound::Step: return TEXT("Step");
+	case EGameSound::Creak: return TEXT("Creak");
 	case EGameSound::MenuMusic: return TEXT("MenuMusic");
 	default: return TEXT("Unknown");
 	}
@@ -1014,6 +1026,20 @@ struct THELASTSHIFT_API FGameAudio
 	FGameSoundSlot ChamberHum;
 
 	/**
+	 * Brief 54: the engineer's step, one short sound for every StepStrideCm the pawn travels on the ground (the pawn
+	 * announces its travel, the audio counts the stride); the suit's: the same wherever the player stands.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
+	FGameSoundSlot Step;
+
+	/**
+	 * Brief 54: the creaks of the twin structure's open spaces: each creak draws one of them. Single sounds with their own
+	 * attack and decay, not loops. One volume for all of them: CreakVolume.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (AllowedClasses = "/Script/Engine.SoundBase"))
+	TArray<TSoftObjectPtr<USoundBase>> Creaks;
+
+	/**
 	 * The main menu's track; its sound wave loops. It has no volume here: its level is the file's own, and the Music volume
 	 * of StdCore's settings acts on it (StdCore's music subsystem plays it).
 	 */
@@ -1073,6 +1099,55 @@ struct THELASTSHIFT_API FGameAudio
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.4", ClampMax = "2.0"))
 	float HumPitchFull = 1.f;
 
+	/** Brief 54: one step every this much the pawn travels on the ground. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "10.0", ClampMax = "500.0", Units = "cm"))
+	float StepStrideCm = 75.f;
+
+	/** Brief 54: each step's pitch is drawn within 1 +- this, so that the steps do not sound stamped. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float StepPitchSpread = 0.06f;
+
+	/** Brief 54: each step's volume is its slot's times a share drawn within 1 +- this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "0.9"))
+	float StepVolumeSpread = 0.1f;
+
+	/** Brief 54: while time is stopped a step plays at this share of its volume ... */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StepStoppedVolume = 0.5f;
+
+	/** Brief 54: ... and through a low-pass filter at this frequency (muffled). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "20.0", ClampMax = "20000.0", Units = "Hz"))
+	float StepStoppedLowPassHz = 700.f;
+
+	/** Brief 54: the creaks' one volume (low: they are background). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "4.0"))
+	float CreakVolume = 0.35f;
+
+	/** Brief 54: the wait between two creaks' starts is drawn between these, on the run's clock in Normal time (it stands still while Stopped and behind the pause menu). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.1", ClampMax = "600.0", Units = "s"))
+	float CreakMinSeconds = 7.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.1", ClampMax = "600.0", Units = "s"))
+	float CreakMaxSeconds = 20.f;
+
+	/** Brief 54: a creak comes from a point between these distances from the pawn, in any direction, above or below as well. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "200.0", Units = "m"))
+	float CreakNearM = 12.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "300.0", Units = "m"))
+	float CreakFarM = 35.f;
+
+	/** Brief 54: each creak's pitch is drawn within 1 +- this. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float CreakPitchSpread = 0.15f;
+
+	/**
+	 * Brief 54: a creak fades from its place as the doors' sounds do (linearly) to nothing at this distance: farther than
+	 * WorldFalloffCm, so that a creak from CreakFarM is still heard.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "100.0", ClampMax = "30000.0", Units = "cm"))
+	float CreakFalloffCm = 6000.f;
+
 	/** The slot of an effect; null for MenuMusic (and Count), which has no volume. */
 	const FGameSoundSlot* FindEffect(EGameSound Sound) const;
 	FGameSoundSlot* FindEffect(EGameSound Sound);
@@ -1099,6 +1174,19 @@ struct THELASTSHIFT_API FGameAudio
 	float GetHumPitchAt(float Battery) const { return FMath::Lerp(FMath::Clamp(HumPitchEmpty, 0.4f, 2.f), FMath::Clamp(HumPitchFull, 0.4f, 2.f), FMath::Clamp(Battery, 0.f, 1.f)); }
 	float GetHumVolumeFull() const { return FMath::Clamp(HumVolumeFull, 0.01f, 4.f); }
 	float GetHumPitchFull() const { return FMath::Clamp(HumPitchFull, 0.4f, 2.f); }
+
+	float GetStepStrideCm() const { return FMath::Clamp(StepStrideCm, 10.f, 500.f); }
+	float GetStepPitchSpread() const { return FMath::Clamp(StepPitchSpread, 0.f, 0.5f); }
+	float GetStepVolumeSpread() const { return FMath::Clamp(StepVolumeSpread, 0.f, 0.9f); }
+	float GetStepStoppedVolume() const { return FMath::Clamp(StepStoppedVolume, 0.f, 1.f); }
+	float GetStepStoppedLowPassHz() const { return FMath::Clamp(StepStoppedLowPassHz, 20.f, 20000.f); }
+	float GetCreakVolume() const { return FMath::Clamp(CreakVolume, 0.f, 4.f); }
+	float GetCreakMinSeconds() const { return FMath::Clamp(CreakMinSeconds, 0.1f, 600.f); }
+	float GetCreakMaxSeconds() const { return FMath::Max(FMath::Clamp(CreakMaxSeconds, 0.1f, 600.f), GetCreakMinSeconds()); }
+	float GetCreakNearCm() const { return FMath::Clamp(CreakNearM, 0.f, 200.f) * 100.f; }
+	float GetCreakFarCm() const { return FMath::Max(FMath::Clamp(CreakFarM, 0.f, 300.f) * 100.f, GetCreakNearCm()); }
+	float GetCreakPitchSpread() const { return FMath::Clamp(CreakPitchSpread, 0.f, 0.5f); }
+	float GetCreakFalloffCm() const { return FMath::Clamp(CreakFalloffCm, 100.f, 30000.f); }
 };
 
 /**

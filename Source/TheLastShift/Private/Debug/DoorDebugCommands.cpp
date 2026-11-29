@@ -67,6 +67,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "Prologue/PrologueDeparture.h"
 #include "Prologue/PrologueEntryDoor.h"
@@ -175,6 +176,16 @@ namespace DoorCheck
 		bool bShotReady = true;
 		/** The first door's panel rise at half its opening (Brief 48's shots). */
 		float HalfRise = -1.f;
+		/** Brief 54: the clock's motion's sound: the record's index before it, its one component, and frames it played while held by the Stop. */
+		int32 ClockMark = 0;
+		TWeakObjectPtr<UAudioComponent> ClockSound;
+		bool bWatchHeldSound = false;
+		int32 HeldSoundFrames = 0;
+		int32 HeldSoundPlayingFrames = 0;
+		double StopAtReal = 0.0;
+		double ResumeAtReal = 0.0;
+		float LongestRealFrame = 0.f;
+		uint64 ShotFrame = 0;
 	};
 
 	static FRun GRun;
@@ -845,14 +856,21 @@ namespace DoorCheck
 			ADoorDevice* D = FirstDoor();
 			StandBefore(D, 1.f);
 			GRun.MarkRun = RunNow();
+			GRun.ClockMark = Audio() ? Audio()->GetRecordEnd() : 0;
+			GRun.ClockSound = nullptr;
 			D->PowerOn();
 			return 0.f;
 		}));
+		// Brief 54: while a Stop holds the motion its sound is held too: silent within MotionFadeOutSeconds and two frames of
+		// the Stop, silent for the 2 s, taken up again within MotionFadeInSeconds and two frames of the Resume, one request.
+		const float HoldWait = UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds();
 		S.Add(WaitFor(L + TEXT(": half the motion"), []() { return FirstDoor() && FirstDoor()->GetOpenFraction() >= 0.5f; }, MoveSeconds() + 3.f, [bMenu, L]()
 		{
 			ADoorDevice* D = FirstDoor();
 			GRun.HeldFraction = D->GetOpenFraction();
 			GRun.HeldPanel = D->GetPanel()->GetComponentLocation();
+			GRun.ClockSound = Audio() ? Audio()->GetMotionSound(D) : nullptr;
+			Check(GRun.ClockSound.IsValid() && GRun.ClockSound->IsPlaying(), FString::Printf(TEXT("%s: at half the motion its sound plays (one component)"), *L));
 			if (bMenu)
 			{
 				Check(StdPC() && StdPC()->PauseGame(), L + TEXT(": the pause menu opens"));
@@ -862,15 +880,45 @@ namespace DoorCheck
 				StopTime();
 			}
 			GRun.StopAtRun = RunNow();
+			GRun.StopAtReal = FPlatformTime::Seconds();
+			GRun.LongestRealFrame = 0.f;
 			Note(FString::Printf(TEXT("%s: held at %.3f open"), *L, GRun.HeldFraction));
-			return 2.f;
+			if (bMenu)
+			{
+				return 2.f;
+			}
+			// Two frames past the fade: the frame of the Stop and the one that stops the source.
+			return UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds() + 2.f * FMath::Max(static_cast<float>(FApp::GetDeltaTime()), 1.f / 120.f);
 		}));
+		if (!bMenu)
+		{
+			S.Add(Do(L + TEXT(": the sound held by the Stop"), [L, HoldWait]()
+			{
+				const ADoorDevice* D = FirstDoor();
+				const UAudioComponent* C = GRun.ClockSound.Get();
+				const double Since = FPlatformTime::Seconds() - GRun.StopAtReal;
+				Check(Audio() && C && !C->IsPlaying() && Audio()->GetMotionSound(D) == C && Audio()->IsMotionSoundHeldByStop(D),
+					FString::Printf(TEXT("%s: %.3f s after the Stop (MotionFadeOutSeconds %.2f and two frames) the motion's sound is silent, the same one held for the motion (playing %d, held by the Stop %d)"),
+						*L, Since, HoldWait, C && C->IsPlaying() ? 1 : 0, Audio() && Audio()->IsMotionSoundHeldByStop(D) ? 1 : 0));
+				GRun.bWatchHeldSound = true;
+				GRun.HeldSoundFrames = 0;
+				GRun.HeldSoundPlayingFrames = 0;
+				return FMath::Max(2.f - static_cast<float>(Since), 0.f);
+			}));
+		}
 		S.Add(Do(L + TEXT(": 2 s later"), [bMenu, L]()
 		{
 			ADoorDevice* D = FirstDoor();
 			const float Moved = static_cast<float>(FVector::Dist(D->GetPanel()->GetComponentLocation(), GRun.HeldPanel));
 			Check(Moved <= 0.1f && FMath::IsNearlyEqual(D->GetOpenFraction(), GRun.HeldFraction, 1.e-4f) && D->IsMoving(),
 				FString::Printf(TEXT("%s: the panel stood still for 2 s (%.3f mm, %.4f -> %.4f open), its motion not ended"), *L, Moved * 10.f, GRun.HeldFraction, D->GetOpenFraction()));
+			if (!bMenu)
+			{
+				GRun.bWatchHeldSound = false;
+				Check(GRun.HeldSoundFrames > 10 && GRun.HeldSoundPlayingFrames == 0 && MotionSince(D, GRun.ClockMark, false).Num() == 1,
+					FString::Printf(TEXT("%s: the sound stayed silent for the rest of the 2 s (%d of %d frames playing), no second request (%d)"), *L, GRun.HeldSoundPlayingFrames,
+						GRun.HeldSoundFrames, MotionSince(D, GRun.ClockMark, false).Num()));
+			}
 			if (!bMenu)
 			{
 				// A scan taken then: what a capture from the scan's origin sees of the panel, and the capsule's sweep.
@@ -894,10 +942,17 @@ namespace DoorCheck
 				{
 					Shot(TEXT("Gate_Scan_Stopped_Half"));
 				}
+				GRun.ShotFrame = GFrameCounter;
 				return 0.3f;
 			}
 			return 0.f;
 		}));
+		if (!bMenu)
+		{
+			// Brief 54: the frame that takes the shot can last longer than the wait; resumed in it, the next world tick would give
+			// the door that whole frame in Normal time. Resume only once three frames have passed after the shot, still Stopped.
+			S.Add(WaitFor(L + TEXT(": the shot's frame passed while Stopped"), []() { return GFrameCounter >= GRun.ShotFrame + 3 && IsStopped(); }, 3.f));
+		}
 		S.Add(Do(L + TEXT(": resume"), [bMenu, L]()
 		{
 			if (bMenu)
@@ -909,6 +964,20 @@ namespace DoorCheck
 				ResumeTime();
 			}
 			GRun.MarkRun2 = RunNow();
+			GRun.ResumeAtReal = FPlatformTime::Seconds();
+			// Brief 54: read the sound within MotionFadeInSeconds and two frames of the return (behind the menu: right after it).
+			return bMenu ? 2.f * FMath::Max(static_cast<float>(FApp::GetDeltaTime()), 1.f / 120.f)
+				: UTheLastShiftSettings::Get()->Audio.GetMotionFadeInSeconds() + 2.f * FMath::Max(static_cast<float>(FApp::GetDeltaTime()), 1.f / 120.f);
+		}));
+		S.Add(Do(L + TEXT(": the sound after the return"), [bMenu, L]()
+		{
+			const ADoorDevice* D = FirstDoor();
+			const UAudioComponent* C = GRun.ClockSound.Get();
+			const int32 Starts = MotionSince(D, GRun.ClockMark, false).Num();
+			Check(Audio() && C && C->IsPlaying() && Audio()->GetMotionSound(D) == C && Starts == 1 && D->IsMoving(),
+				FString::Printf(TEXT("%s: %.3f s after the %s (MotionFadeInSeconds %.2f and two frames) the same sound plays again (playing %d, the same component %d), still one request for the motion (%d)"),
+					*L, FPlatformTime::Seconds() - GRun.ResumeAtReal, bMenu ? TEXT("menu closed") : TEXT("Resume"), UTheLastShiftSettings::Get()->Audio.GetMotionFadeInSeconds(),
+					C && C->IsPlaying() ? 1 : 0, Audio() && Audio()->GetMotionSound(D) == C ? 1 : 0, Starts));
 			return 0.f;
 		}));
 		S.Add(WaitFor(L + TEXT(": the motion ends"), []() { return FirstDoor() && !FirstDoor()->IsMoving(); }, MoveSeconds() + 3.f, [L]()
@@ -917,6 +986,17 @@ namespace DoorCheck
 			const double Want = (1.0 - GRun.HeldFraction) * MoveSeconds();
 			Check(FMath::Abs(Took - Want) <= 2.0 / 30.0 && FirstDoor()->IsFullyOpen(),
 				FString::Printf(TEXT("%s: after the return the motion ended in %.3f s of the run's clock, the share left %.3f s"), *L, Took, Want));
+			return UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds() + 0.1f;
+		}));
+		S.Add(Do(L + TEXT(": the sound after the end"), [L]()
+		{
+			const ADoorDevice* D = FirstDoor();
+			const UAudioComponent* C = GRun.ClockSound.Get();
+			const TArray<FGameSoundRequest> Stops = MotionSince(D, GRun.ClockMark, true);
+			const int32 Starts = MotionSince(D, GRun.ClockMark, false).Num();
+			Check(Audio() && (!C || !C->IsPlaying()) && !Audio()->IsMotionSoundPlaying(D) && Stops.Num() == 1 && Stops[0].Source.Contains(TEXT("motion ends")) && Starts == 1,
+				FString::Printf(TEXT("%s: %.2f s after the end (the fade %.2f s) the sound has stopped; the record holds one request for the motion (%d) and one stop (%d)"), *L,
+					UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds() + 0.1f, UTheLastShiftSettings::Get()->Audio.GetMotionFadeOutSeconds(), Starts, Stops.Num()));
 			FirstDoor()->PowerOff();
 			return 0.f;
 		}));
@@ -1240,6 +1320,14 @@ namespace DoorCheck
 		}
 		SampleMotion();
 		SampleWatch();
+		// Brief 54: the clock's motion's sound while a Stop holds it: it must not play in any frame.
+		if (GRun.bWatchHeldSound)
+		{
+			++GRun.HeldSoundFrames;
+			const UAudioComponent* C = GRun.ClockSound.Get();
+			GRun.HeldSoundPlayingFrames += C && C->IsPlaying() ? 1 : 0;
+		}
+		GRun.LongestRealFrame = FMath::Max(GRun.LongestRealFrame, FApp::GetDeltaTime() > 0.0 ? static_cast<float>(FApp::GetDeltaTime()) : 0.f);
 		const double Now = FPlatformTime::Seconds();
 		if (Now < GRun.WaitUntilReal)
 		{

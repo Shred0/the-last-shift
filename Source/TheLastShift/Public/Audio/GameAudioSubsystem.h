@@ -46,6 +46,14 @@ struct THELASTSHIFT_API FGameSoundRequest
 	UPROPERTY(BlueprintReadOnly, Category = "Audio")
 	float Volume = 1.f;
 
+	/** Brief 54: the low-pass filter the sound plays through, Hz (0: none; a step while Stopped). */
+	UPROPERTY(BlueprintReadOnly, Category = "Audio")
+	float LowPassHz = 0.f;
+
+	/** Brief 54: a creak: which of the Creaks was drawn (0-based); -1 for every other sound. */
+	UPROPERTY(BlueprintReadOnly, Category = "Audio")
+	int32 Variant = -1;
+
 	/** The slot had a sound and it was asked to play (false: an empty slot, nothing played). */
 	UPROPERTY(BlueprintReadOnly, Category = "Audio")
 	bool bHadSound = false;
@@ -89,7 +97,17 @@ struct THELASTSHIFT_API FGameSoundRequest
  *   (faded over MusicFadeOutSeconds) when a text scene's screen opens over it (the opening scene, the ending), when a
  *   travel leaves it, and in every other map.
  *
- * - Brief 36B: the battery's hall's hum (ChamberHum), the game's one ambience: one looping sound asked for once when a map
+ * - Brief 54: a motion's sound is held with its motion: at a Stop every motion sound playing fades out over
+ *   MotionFadeOutSeconds, and at the return to Normal time the same component is played again, faded in over
+ *   MotionFadeInSeconds, until the motion ends (no second request). The engineer's steps (Step): the pawn announces its
+ *   travel on the ground (ATestLidarCharacter::OnWalked), one step every StepStrideCm, never while the pause menu, a travel
+ *   screen or a scene holds the game, its pitch and volume drawn within their spreads, muffled while Stopped
+ *   (StepStoppedVolume, a low-pass at StepStoppedLowPassHz); the suit's. The creaks (Creak): while the pawn stands in an
+ *   open segment of an area (the area's floor rectangles: AAreaInfo::FindFloorRect, bOpen), in Normal time, one of the
+ *   Creaks every wait drawn between CreakMinSeconds and CreakMaxSeconds of the run's clock, from a point CreakNearM to
+ *   CreakFarM away in any direction, fading over CreakFalloffCm; faded out at a Stop and never taken up again. Their draws
+ *   are the subsystem's own streams. SetStepsAndCreaksOff keeps them out of the tests' runs.
+ * - Brief 36B: the battery's hall's hum (ChamberHum), one of the game's two ambiences (the creaks are the other): one looping sound asked for once when a map
  *   with the hall's battery (AChamberBattery) begins, from the battery's place, at full level within ChamberHumFullRadiusCm
  *   and falling to nothing over ChamberHumFalloffCm beyond it. Every frame it follows what the battery announces: its
  *   level (volume and pitch between the Hum values), the time state (out over ChamberHumFadeSeconds at a Stop, back the
@@ -179,6 +197,42 @@ public:
 	/** Brief 36B: times the hum was asked for since the game instance began (once a hall). */
 	int32 GetHumStarts() const { return HumStarts; }
 
+	/** Brief 54: Mover's motion sound is held by a Stop (faded out at the Stop, taken up again at the return to Normal time). */
+	bool IsMotionSoundHeldByStop(const AActor* Mover) const { return StopHeldMovers.Contains(Mover); }
+
+	/**
+	 * Brief 54: switches the steps and the creaks off (or back on) for this game instance: no step and no creak is asked
+	 * for while off, and a creak playing stops. The one place that keeps them out of the tests' runs uses it (the tls.*
+	 * hook, Debug/ScanRevealDebugCommands.cpp); tls.Audio.Live brings them back.
+	 */
+	void SetStepsAndCreaksOff(bool bOff, const FString& Why);
+	bool AreStepsAndCreaksOff() const { return bStepsAndCreaksOff; }
+
+	/** Brief 54: the travel on the ground counted toward the next step. */
+	float GetStepTravelCm() const { return StepTravelCm; }
+
+	/** Brief 54: the last step's component while it plays (its filter is the live value). */
+	UAudioComponent* GetLastStepComponent() const { return LastStepSound.Get(); }
+
+	/** Brief 54: the pawn stands in an open segment of an area now (as last read). */
+	bool IsInOpenSegment() const { return bInOpenSegment; }
+
+	/** Brief 54: the wait drawn before the next creak, and the run's Normal time counted toward it. */
+	float GetCreakWaitSeconds() const { return CreakWaitSeconds; }
+	float GetCreakElapsedSeconds() const { return CreakElapsedSeconds; }
+
+	/** Brief 54: the creaks playing now (fading out included). */
+	int32 GetCreaksPlaying() const;
+
+	/** Brief 54: the creaks' components still alive (for the tests: playing or fading). */
+	TArray<UAudioComponent*> GetCreakComponents() const;
+
+	/**
+	 * Brief 54, for the loops' measure (tls.Audio.Record): plays Sound's slot as the suit's at Pitch and returns its
+	 * component, which the caller stops (null for an empty slot). Recorded like every request.
+	 */
+	UAudioComponent* PlayProbe(EGameSound Sound, float Pitch, const FString& Source);
+
 private:
 	void HandleWorldInitializedActors(const FActorsInitializedParams& Params);
 	void HandleWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
@@ -252,6 +306,22 @@ private:
 	/** Brief 35: stops the interruption's noise (recorded as a stop with Why). */
 	void ReleaseInterruption(const TCHAR* Why);
 
+	/** Brief 54: the pawn travelled DistanceCm on the ground: counts the stride and plays the steps. */
+	UFUNCTION()
+	void HandleWalked(float DistanceCm);
+
+	/** Brief 54: one step, the suit's, at its drawn pitch and volume, muffled while Stopped. */
+	void PlayStep();
+
+	/** Brief 54: follows the pawn every frame: in an open segment of an area, in Normal time, a creak at the end of each wait. */
+	bool TickCreaks(float DeltaSeconds);
+	void PlayCreak(const FVector& PawnLocation);
+	void FadeOutCreaks(float FadeSeconds, const TCHAR* Why);
+
+	/** Brief 54: at a Stop every motion's sound playing fades out; at the return to Normal time it is taken up again. */
+	void HoldMotionSoundsForStop();
+	void TakeUpMotionSoundsAfterStop();
+
 	/** Brief 36B: starts the hall's hum from Battery's place (recorded once), and follows the battery every frame. */
 	void StartHum(AChamberBattery* Battery);
 	bool TickHum(float DeltaSeconds);
@@ -311,6 +381,28 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UAudioComponent>> HeldComponents;
+
+	/** Brief 54: the movers whose motion's sound a Stop holds (faded out, to be taken up again at the return to Normal time). */
+	TSet<TWeakObjectPtr<AActor>> StopHeldMovers;
+
+	/** Brief 54: the steps: the travel counted toward the next one, the frame of the last travel, their draws (their own stream). */
+	float StepTravelCm = 0.f;
+	uint64 LastWalkFrame = 0;
+	FRandomStream StepStream;
+	TWeakObjectPtr<UAudioComponent> LastStepSound;
+
+	/** Brief 54: the creaks: in an open segment, the wait and the Normal run time counted toward it, their draws (their own stream). */
+	bool bInOpenSegment = false;
+	float CreakWaitSeconds = 0.f;
+	float CreakElapsedSeconds = 0.f;
+	double CreakPrevRunSeconds = -1.0;
+	FRandomStream CreakStream;
+	FTSTicker::FDelegateHandle CreakTicker;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UAudioComponent>> CreakComponents;
+
+	/** Brief 54: the tests' switch (SetStepsAndCreaksOff). */
+	bool bStepsAndCreaksOff = false;
 	/** A travel left the main menu (until the next world begins). */
 	bool bLeavingMenu = false;
 };

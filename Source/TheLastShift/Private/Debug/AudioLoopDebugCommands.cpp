@@ -12,7 +12,9 @@
 //
 // And that the file is as long as it must be (the motion's at least 8 s, so that the longest motion, 4 s, never reaches the
 // seam at the hatches' pitch; the interruption's at least 4 s, longer than StaticSeconds + StaticFadeSeconds), mono, 48 kHz,
-// and that its sound wave loops. One line per file with its numbers. The WAV files given (default: the interruption's
+// and that its sound wave loops; and (Brief 54) that it plays what was imported: compression PCM, for the three and for the
+// menu's music, since a lossy codec rebuilds the loop point (what the player hears at a seam is measured on the game's own
+// output by tls.Audio.Record and measure_seams.py). One line per file with its numbers. The WAV files given (default: the interruption's
 // placeholder before it was made to loop, from the sources' Audio folder when it is on disk) are measured too, as notes,
 // not judged. The same measure runs in
 // make_loops.py on the WAV files it writes. Editor builds only (the imported samples are editor data).
@@ -168,6 +170,8 @@ namespace AudioLoopCheck
 		return Frames > 1;
 	}
 
+	static void CheckPlaysAsImported(const TCHAR* What, const USoundWave* Wave);
+
 	/** One sound that lasts, by slot: its file's numbers, and what it must be. MinSeconds 0: no length asked. */
 	static void CheckSlot(EGameSound Slot, float MinSeconds, bool bJudgeSteady)
 	{
@@ -194,6 +198,22 @@ namespace AudioLoopCheck
 			Note(FString::Printf(TEXT("%s: its level moves by design, not judged on steady (%+.2f to %+.2f dB of the mean)"), LexToString(Slot), M.MinDb, M.MaxDb));
 		}
 		Check(M.bSeamless, FString::Printf(TEXT("%s: seamless, the step from the last sample to the first %d, the largest step inside %d"), LexToString(Slot), M.SeamStep, M.InnerStep));
+		CheckPlaysAsImported(LexToString(Slot), Wave);
+	}
+
+	/**
+	 * Brief 54: a looping sound wave plays the samples imported into it, sample for sample: its compression is PCM. With a lossy
+	 * codec (the project's default, BinkAudio) the decoder rebuilds the loop point from frames that do not overlap across it:
+	 * about 50 ms of wrong signal at every seam (the hum's error rose to 3 dB below the signal there, 23 dB elsewhere), heard
+	 * as a break, though the file joins as it should.
+	 */
+	static void CheckPlaysAsImported(const TCHAR* What, const USoundWave* Wave)
+	{
+		const UEnum* Compression = StaticEnum<ESoundAssetCompressionType>();
+		const ESoundAssetCompressionType Type = Wave ? Wave->GetSoundAssetCompressionType() : ESoundAssetCompressionType::ProjectDefined;
+		Check(Wave && Wave->bLooping && Type == ESoundAssetCompressionType::PCM,
+			FString::Printf(TEXT("%s: its sound wave loops and plays what was imported (compression %s, must be PCM: a lossy codec rebuilds the loop point)"), What,
+				Compression ? *Compression->GetNameStringByValue(static_cast<int64>(Type)) : TEXT("?")));
 	}
 
 	static void Run(const TArray<FString>& Args)
@@ -207,6 +227,8 @@ namespace AudioLoopCheck
 		CheckSlot(EGameSound::Motion, 8.f, true);
 		CheckSlot(EGameSound::Interruption, FMath::Max(4.f, Static), true);
 		CheckSlot(EGameSound::ChamberHum, 12.f, false);
+		// Brief 54: the menu's music is the team's file (its content not judged here), its sound wave's settings are ours.
+		CheckPlaysAsImported(TEXT("MenuMusic"), Cast<USoundWave>(UTheLastShiftSettings::Get()->Audio.MenuMusic.LoadSynchronous()));
 
 		// Notes: the files given or the old interruption's (the door's short sound went with its slot).
 		FMeasure M;

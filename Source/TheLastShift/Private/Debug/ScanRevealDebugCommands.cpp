@@ -11,6 +11,12 @@
 // lidar's Scan() directly). The session's values are not touched; they come back, logged, when the play session ends (and
 // with tls.Scan.Reveal).
 //
+// Brief 54: the same hook keeps the engineer's steps and the creaks out of every test's run: the first tls.* command of a play
+// session that is not one of theirs (tls.StepCheck, tls.Audio.Live) or one of the audio's developer commands (tls.Audio.Set,
+// .Report, .Play, .Record) or a way into a place to listen (tls.Run.Chamber, tls.Chamber.Battery, tls.Scan.Reveal,
+// tls.Entity.Show) switches them off for that session's game instance (UGameAudioSubsystem::SetStepsAndCreaksOff). Nothing
+// else changes; they come back with the next play session, or with tls.Audio.Live 1.
+//
 // tls.Scan.Reveal [Seconds] sets the wave's time for the session, from the next scan (no argument: logs it with the range,
 // the speed and its ini line; 0: off). tls.ScanRevealCheck (an area map, PIE; Area1_Hull in the report): the player down a
 // corridor at least 20 m long, a residue and the entity's figure in the scan's coverage (held still by the forms' test scope),
@@ -133,18 +139,47 @@ namespace ScanRevealDebug
 		GSwitchedBy.Reset();
 	}
 
+	/**
+	 * Brief 54: the commands that leave the steps and the creaks as they are: their own check and switch, the audio's
+	 * developer commands (tuning, reporting, playing, the seam's recording) and the developer's ways into a place to listen.
+	 */
+	static bool IsExemptForSteps(const FString& Name)
+	{
+		static const TCHAR* Exempt[] = { TEXT("tls.StepCheck"), TEXT("tls.Audio.Live"), TEXT("tls.Audio.Set"), TEXT("tls.Audio.Report"), TEXT("tls.Audio.Play"),
+			TEXT("tls.Audio.Record"), TEXT("tls.Run.Chamber"), TEXT("tls.Chamber.Battery"), TEXT("tls.Scan.Reveal"), TEXT("tls.Entity.Show") };
+		for (const TCHAR* E : Exempt)
+		{
+			if (Name.Equals(E, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	static bool HookExec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice&)
 	{
 		const TCHAR* Cursor = Cmd;
 		FString Name;
-		if (!Cmd || !FParse::Token(Cursor, Name, false) || !Name.StartsWith(TEXT("tls."), ESearchCase::IgnoreCase) || IsExempt(Name))
+		if (!Cmd || !FParse::Token(Cursor, Name, false) || !Name.StartsWith(TEXT("tls."), ESearchCase::IgnoreCase))
 		{
 			return false;
 		}
 		UWorld* World = InWorld && InWorld->IsGameWorld() ? InWorld : ResolveGameWorld(nullptr);
 		if (World && World->IsGameWorld())
 		{
-			SwitchOffForTests(World, Name);
+			if (!IsExempt(Name))
+			{
+				SwitchOffForTests(World, Name);
+			}
+			// Brief 54: the same place keeps the steps and the creaks out of every test's run (for this play session's game
+			// instance: they come back with the next play session, or with tls.Audio.Live 1).
+			UGameAudioSubsystem* Audio = UGameAudioSubsystem::Get(World);
+			if (Audio && !Audio->AreStepsAndCreaksOff() && !IsExemptForSteps(Name))
+			{
+				Audio->SetStepsAndCreaksOff(true, FString::Printf(TEXT("%s: off for this play session's test run (tls.Audio.Live 1 brings them back)"), *Name));
+				UE_LOG(LogTheLastShift, Log, TEXT("Steps: %s: the steps and the creaks are off for this play session's test run (tls.Audio.Live 1 brings them back)."), *Name);
+			}
 		}
 		// Never claims the command: it runs as it always did.
 		return false;

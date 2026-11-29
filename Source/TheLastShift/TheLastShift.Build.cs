@@ -29,11 +29,13 @@ public class TheLastShift : ModuleRules
 			"SlateCore"
 		});
 
-		// Frame timing for the tls.* debug commands (Private/Debug), which are compiled out of Shipping.
+		// Frame timing for the tls.* debug commands (Private/Debug), which are compiled out of Shipping; and the recording of the
+		// game's own audio output (tls.Audio.Record, the loops' seams).
 		if (Target.Configuration != UnrealTargetConfiguration.Shipping)
 		{
 			PrivateDependencyModuleNames.AddRange(new string[]
 			{
+				"AudioMixer",
 				"RenderCore",
 				"RHI"
 			});

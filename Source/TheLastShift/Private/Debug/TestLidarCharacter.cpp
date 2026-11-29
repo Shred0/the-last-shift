@@ -7,6 +7,7 @@
 #include "Components/SpotLightComponent.h"
 #include "EnhancedInputComponent.h"
 #include "Engine/LocalPlayer.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 #include "InputActionValue.h"
@@ -30,7 +31,9 @@
 
 ATestLidarCharacter::ATestLidarCharacter()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	// Brief 54: ticks after the movement to announce the frame's travel on the ground (OnWalked).
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PostPhysics;
 
 	bUseControllerRotationYaw = true;
 	BaseEyeHeight = 64.f;
@@ -173,6 +176,31 @@ void ATestLidarCharacter::CreateScanCue()
 			TextChannelWidget->AddToViewport(0);
 		}
 	}
+}
+
+void ATestLidarCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	// Brief 54: the frame's travel on the ground, horizontal; nothing in the air, nothing standing still. A step longer than the
+	// pawn could walk in the frame is a teleport (a test, a rewind, a spawn), not travel.
+	const UCharacterMovementComponent* Movement = GetCharacterMovement();
+	const FVector Location = GetActorLocation();
+	if (!Movement || !Movement->IsMovingOnGround())
+	{
+		bHasLastGroundLocation = false;
+		return;
+	}
+	if (bHasLastGroundLocation)
+	{
+		const float Travel = static_cast<float>(FVector::Dist2D(Location, LastGroundLocation));
+		const float MostWalked = Movement->GetMaxSpeed() * 1.5f * FMath::Max(DeltaSeconds, 0.f) + 2.f;
+		if (Travel > 0.01f && Travel <= MostWalked)
+		{
+			OnWalked.Broadcast(Travel);
+		}
+	}
+	LastGroundLocation = Location;
+	bHasLastGroundLocation = true;
 }
 
 void ATestLidarCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
