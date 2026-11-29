@@ -96,9 +96,13 @@ struct THELASTSHIFT_API FEntityFormTuning
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Walls", meta = (ClampMin = "0.0", ClampMax = "0.5"))
 	float WallBow = 0.f;
 
-	/** A strand's thickness: its points are jittered this far round its line, anew for every scan. */
+	/**
+	 * A strand's half-width: its points are spread evenly over a band round its line, along its whole length, up to this far
+	 * from it on each axis of the opening's plane (so the strand is twice this wide as the player sees it, more on a slant)
+	 * and this far either side of that plane, anew for every scan; never out of the opening.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Walls", meta = (ClampMin = "0.0", ClampMax = "50.0", Units = "cm"))
-	float WallThickness = 4.f;
+	float WallThickness = 8.f;
 };
 
 /** Brief 29: the modelled forms of the entity's figure. The one owner of the forms' meshes and point counts. */
@@ -133,6 +137,25 @@ struct THELASTSHIFT_API FEntityForms
 	/** Thickness of the volume that blocks the player across a wall's opening while Stopped. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Walls", meta = (ClampMin = "5.0", ClampMax = "200.0", Units = "cm"))
 	float WallBlockDepth = 30.f;
+
+	/**
+	 * Brief 47: the figure's points tremble about their own places, never farther than this, while their scan shows them,
+	 * in every area and with every form, before the entity is found and after. Its trail and its walls stand still. 0 = off.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "50.0", Units = "cm"))
+	float FigureTremorRadiusCm = 0.f;
+
+	/** Cycles a second of the figure's tremor. 0 = off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float FigureTremorRate = 0.f;
+
+	/** The figure's points' intensity rises and falls by this share about its own level (0.2: a fifth up and down). 0 = off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float FigurePulseShare = 0.f;
+
+	/** Cycles a second of the figure's pulse. 0 = off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity|Motion", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float FigurePulseRate = 0.f;
 
 	/** One entry for each modelled form (Procedural has no entry). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Entity")
@@ -280,6 +303,30 @@ struct THELASTSHIFT_API FScanMemory
 	/** How far an older point may lie from the surface the new scan captured and still be on it (on top of its own sampling error). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Memory", meta = (ClampMin = "0.0", ClampMax = "50.0", Units = "cm"))
 	float ToleranceCm = 4.f;
+};
+
+/**
+ * The scan's wave, in one place: a scan's points appear in a front that spreads from the player at SpeedMetresPerSecond,
+ * and every point is drawn by MaxSeconds after the scan at the latest (the lidar's reveal by distance). Display only: what
+ * the game decides at a scan (the entity's sighting, the residues, the sound, the cooldown, the beat) is decided at its
+ * instant. The scan director pushes these values to the lidar before every scan; nothing copies them. Either at 0 switches
+ * the wave off. The values live in Config/DefaultGame.ini; the C++ defaults are only a fallback for a missing ini entry
+ * (the wave off).
+ */
+USTRUCT(BlueprintType)
+struct THELASTSHIFT_API FScanReveal
+{
+	GENERATED_BODY()
+
+	/** Speed of the front, in metres a second; 0 = the wave off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Reveal", meta = (ClampMin = "0.0", ClampMax = "10000.0", Units = "MetersPerSecond"))
+	float SpeedMetresPerSecond = 0.f;
+
+	/** The latest a point of a scan appears, whatever its distance; 0 = the wave off. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scan Reveal", meta = (ClampMin = "0.0", ClampMax = "10.0", Units = "s"))
+	float MaxSeconds = 0.f;
+
+	bool IsOn() const { return SpeedMetresPerSecond > 0.f && MaxSeconds > 0.f; }
 };
 
 /**
@@ -634,6 +681,111 @@ struct THELASTSHIFT_API FBatteryLook
 };
 
 /**
+ * The main menu's moving background (the one owner of its values): the structure, an octahedron of points along its
+ * twelve edges, turning in the void at the centre of the picture, and a field of particles round it, still between two
+ * pulses. Every PulseSeconds (the first FirstPulseSeconds after the menu shows) a pulse leaves the structure: its points
+ * brighten to StructurePeakLevel and settle back over StructureGlowSeconds, and a wave, never drawn, grows from the centre
+ * at WaveSpeed; as it reaches a particle the particle brightens to ParticlePeakLevel (back to ParticleRestLevel over
+ * ParticleGlowSeconds) and takes one step of StepShare toward the centre over StepSeconds, quick at first, then
+ * settling. A particle whose next step would take it into the structure (its distance under 1) fades out where it stands
+ * over FadeSeconds while it comes back at the field's outer edge fading in over the same time. Lengths are in the
+ * structure's radius (its vertices at 1), the field reaches FieldRadius; the picture's scale is StructureScreenShare of the
+ * picture's height. Levels multiply home's tint (SurfaceLook.Home.Tint, read from there). The picture depends on these
+ * values and on the time since the menu showed only (URunMainMenuWidget's UMenuBackdropWidget). With bMenuBackdrop off
+ * the main menu is as it was before the background existed.
+ */
+USTRUCT(BlueprintType)
+struct THELASTSHIFT_API FMenuBackdropTuning
+{
+	GENERATED_BODY()
+
+	/** The background behind the main menu and the screens opened from it; off: the menu as before. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop")
+	bool bMenuBackdrop = true;
+
+	/** Seconds from a pulse to the next. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "1.0", ClampMax = "60.0", Units = "s"))
+	float PulseSeconds = 5.f;
+
+	/** Seconds from the menu showing to the first pulse. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.0", ClampMax = "60.0", Units = "s"))
+	float FirstPulseSeconds = 1.f;
+
+	/**
+	 * How fast the wave grows, in structure radii a second. Raised, if needed, so that it crosses the field within half a
+	 * pulse (each particle answers each pulse before the next).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.1", ClampMax = "200.0"))
+	float WaveSpeed = 3.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0", ClampMax = "4000"))
+	int32 ParticleCount = 340;
+
+	/** The field's outer edge, in structure radii. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "1.5", ClampMax = "40.0"))
+	float FieldRadius = 6.2f;
+
+	/** A particle's step toward the centre at each pulse, in structure radii. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.01", ClampMax = "5.0"))
+	float StepShare = 0.38f;
+
+	/** Seconds a step takes (at most 0.45 of a pulse). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.01", ClampMax = "27.0", Units = "s"))
+	float StepSeconds = 0.9f;
+
+	/** The structure's turn about its own upright axis, constant. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "-360.0", ClampMax = "360.0"))
+	float SpinDegreesPerSecond = 9.f;
+
+	/** The structure's upright axis leaned toward the viewer by this, then turned in the picture's plane by RollDegrees. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "-90.0", ClampMax = "90.0"))
+	float TiltDegrees = 24.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "-180.0", ClampMax = "180.0"))
+	float RollDegrees = 12.f;
+
+	/** The structure's radius on screen, as a share of the picture's height. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.01", ClampMax = "0.5"))
+	float StructureScreenShare = 0.085f;
+
+	/** Points along each of the twelve edges, its two vertices included. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "2", ClampMax = "200"))
+	int32 PointsPerEdge = 15;
+
+	/** A point's side, in pixels of a 1080 pixel high picture (scaled with the picture). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "1.0", ClampMax = "20.0"))
+	float PointSize = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ParticleRestLevel = 0.14f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ParticlePeakLevel = 0.9f;
+
+	/** Seconds from a particle's peak back to its rest (at most 0.45 of a pulse). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.01", ClampMax = "27.0", Units = "s"))
+	float ParticleGlowSeconds = 1.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StructureRestLevel = 0.42f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StructurePeakLevel = 0.7f;
+
+	/** Seconds from the structure's brightening at a pulse back to its rest (at most 0.45 of a pulse). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.01", ClampMax = "27.0", Units = "s"))
+	float StructureGlowSeconds = 1.2f;
+
+	/** Seconds a particle that reaches the structure takes to fade out, and its successor at the edge to fade in. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0.01", ClampMax = "27.0", Units = "s"))
+	float FadeSeconds = 0.8f;
+
+	/** The field's draw: the same seed, the same field. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MenuBackdrop", meta = (ClampMin = "0", ClampMax = "1000000"))
+	int32 Seed = 42;
+};
+
+/**
  * The flashlight (Brief 21): the pawn's spot light, the one owner of its values. Normal time only (it is off while
  * Stopped). With bInverseSquaredFalloff (the physical falloff) Intensity is in lumens; without it Intensity is the
  * engine's unitless brightness, and the light falls only as (1 - (d / AttenuationRadius)^2)^FalloffExponent, flat near
@@ -759,8 +911,11 @@ enum class EGameSound : uint8
 	Line,
 	/** A terminal accepts what the player does at it (a payment, a free activation, reading a log again). From the terminal. */
 	Terminal,
-	/** A door starts to open or to close; the hatches play it at the hatches' pitch. From the door. */
-	Door,
+	/**
+	 * Brief 45: a door or hatch that moves over time (a timed motion; since Brief 46 every door, gate and panel): one sound
+	 * made to loop, from the motion's start to its end; the hatches play it at the hatches' pitch. From the mover.
+	 */
+	Motion,
 	/** A residue's hold completes and it is collected. */
 	Energy,
 	/** A text scene goes from a line on the paradise's white to a line on black, once in a scene. */
@@ -783,7 +938,7 @@ inline const TCHAR* LexToString(EGameSound Sound)
 	case EGameSound::Slip: return TEXT("Slip");
 	case EGameSound::Line: return TEXT("Line");
 	case EGameSound::Terminal: return TEXT("Terminal");
-	case EGameSound::Door: return TEXT("Door");
+	case EGameSound::Motion: return TEXT("Motion");
 	case EGameSound::Energy: return TEXT("Energy");
 	case EGameSound::Interruption: return TEXT("Interruption");
 	case EGameSound::ChamberHum: return TEXT("ChamberHum");
@@ -839,12 +994,18 @@ struct THELASTSHIFT_API FGameAudio
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
 	FGameSoundSlot Terminal;
 
+	/**
+	 * Brief 45: the sound of a timed motion (every door, gate and sliding panel opening or closing, home's entry door
+	 * closing behind the player, the hangars' hatches, the ship's hatch): a file of its own made to loop (steady, periodic over its length), played once, looping, for as long as the
+	 * motion lasts, faded in over MotionFadeInSeconds and out over MotionFadeOutSeconds; never asked for again while it lasts.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
-	FGameSoundSlot Door;
+	FGameSoundSlot Motion;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
 	FGameSoundSlot Energy;
 
+	/** The interruption's noise at a text scene's cut: a file made to loop (Brief 45), held and faded with the static. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
 	FGameSoundSlot Interruption;
 
@@ -862,13 +1023,17 @@ struct THELASTSHIFT_API FGameAudio
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (AllowedClasses = "/Script/Engine.SoundBase"))
 	TSoftObjectPtr<USoundBase> MenuMusic;
 
-	/** Pitch factor of the door sound for the hatches (the two hangars' hatches and the ship's hatch). */
+	/** Pitch factor of the motion's sound for the hatches (the two hangars' hatches, the ship's hatch, sliding panels). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.1", ClampMax = "2.0"))
 	float HatchPitch = 0.6f;
 
+	/** Brief 45: a timed motion's sound fades in over this when the motion starts. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "2.0", Units = "s"))
+	float MotionFadeInSeconds = 0.05f;
+
 	/**
-	 * A door or hatch that moves over time sounds for as long as it moves: its sound (looped while the motion lasts) fades
-	 * out over this when the motion ends.
+	 * A door or hatch that moves over time sounds for as long as it moves: its one looping sound fades out over this when
+	 * the motion ends or reverses.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "2.0", Units = "s"))
 	float MotionFadeOutSeconds = 0.15f;
@@ -923,6 +1088,7 @@ struct THELASTSHIFT_API FGameAudio
 	float GetVolume(EGameSound Sound) const;
 
 	float GetHatchPitch() const { return FMath::Clamp(HatchPitch, 0.1f, 2.f); }
+	float GetMotionFadeInSeconds() const { return FMath::Clamp(MotionFadeInSeconds, 0.f, 2.f); }
 	float GetMotionFadeOutSeconds() const { return FMath::Clamp(MotionFadeOutSeconds, 0.f, 2.f); }
 	float GetWorldFalloffCm() const { return FMath::Clamp(WorldFalloffCm, 100.f, 20000.f); }
 	float GetMusicFadeInSeconds() const { return FMath::Clamp(MusicFadeInSeconds, 0.f, 10.f); }
@@ -1013,6 +1179,10 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability")
 	FScanMemory ScanMemory;
 
+	/** The scan's wave: the front's speed and the latest a point appears. The one owner of those values. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability")
+	FScanReveal ScanReveal;
+
 	/**
 	 * The modelled body of the power terminals (SM_TerminalBody: 40 x 60 x 120 cm, pivot at its base centre, front +X, a
 	 * collision box of that size). The one owner of the reference: every terminal with bModelledBody shows it.
@@ -1035,6 +1205,13 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
 	TSoftObjectPtr<UMaterialInterface> ScreenMaterial;
+
+	/**
+	 * Brief 38: the level of the light fixtures' lit plates (M_LampGlow: unlit, emissive, the light's colour times this): a
+	 * lit face, no pixel of it above 240 levels from 3 m. Read by ALightFixture alone, every frame (a change shows at once).
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Readability", meta = (ClampMin = "0.0", ClampMax = "20.0"))
+	float LampGlowLevel = 1.f;
 
 	/** Brief 26: the first payment at the twin AI's terminal, which wakes it and plays part 1. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Energy", meta = (ClampMin = "0", ClampMax = "99"))
@@ -1199,11 +1376,19 @@ public:
 	float LockOpenSeconds = 2.f;
 
 	/**
-	 * Brief 36B: after a choice is held through, the hall answers for this long (run's clock, Normal time) before the
-	 * ending opens: Inject, the battery is fed; Open, the structure lets go. Nothing answers the player during it.
+	 * Brief 36B: after a choice is held through, the hall answers for this long (run's clock, Normal time): Inject, the
+	 * battery is fed; Open, the structure lets go. Everything it does reaches its end state at the end of this time.
+	 * Nothing answers the player during it. Then the hall holds still for AftermathHoldSeconds before the ending opens.
 	 */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "30.0", Units = "s"))
-	float ChoiceAftermathSeconds = 3.f;
+	float ChoiceAftermathSeconds = 6.f;
+
+	/**
+	 * After the aftermath the hall holds still for this long (run's clock, Normal time) as the aftermath left it, charged or
+	 * dark and silent; nothing answers the player. Then the ending opens.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "30.0", Units = "s"))
+	float AftermathHoldSeconds = 3.f;
 
 	/** Brief 36B: Inject drives the glow and the hum past their full values by this share at the aftermath's end. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "4.0"))
@@ -1220,10 +1405,18 @@ public:
 	/** BatteryLook, every value clamped (the Full values at least the Empty ones, the spacing at least the pulse). */
 	FBatteryLook GetBatteryLook() const;
 
+	/** The main menu's moving background: the one owner of its values. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Menu")
+	FMenuBackdropTuning MenuBackdrop;
+
+	/** MenuBackdrop, every value clamped; the wave crossing the field within half a pulse, the step, the glows and the fade each within 0.45 of a pulse. */
+	FMenuBackdropTuning GetMenuBackdropTuning() const;
+
 	float GetChoiceTerminalReachCm() const { return FMath::Clamp(ChoiceTerminalReachCm, 50.f, 1000.f); }
 	float GetLockOpenDelaySeconds() const { return FMath::Clamp(LockOpenDelaySeconds, 0.f, 30.f); }
 	float GetLockOpenSeconds() const { return FMath::Clamp(LockOpenSeconds, 0.2f, 30.f); }
 	float GetChoiceAftermathSeconds() const { return FMath::Clamp(ChoiceAftermathSeconds, 0.f, 30.f); }
+	float GetAftermathHoldSeconds() const { return FMath::Clamp(AftermathHoldSeconds, 0.f, 30.f); }
 	float GetAftermathSurge() const { return FMath::Clamp(AftermathSurge, 0.f, 4.f); }
 	float GetAftermathLightShare() const { return FMath::Clamp(AftermathLightShare, 0.f, 1.f); }
 
@@ -1237,6 +1430,17 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.0", ClampMax = "30.0", Units = "s"))
 	float ExitDoorDelaySeconds = 2.f;
+
+	/**
+	 * Brief 46: the run's seconds a door (ADoorDevice: the areas' gates, the hand-built maps' doors) takes to rise open or
+	 * to come down shut, the whole travel; a motion from in between takes the share of it its travel left. Still while
+	 * Stopped and behind the pause menu. A door's powered time counts from the start of its opening.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "Doors", meta = (ClampMin = "0.1", ClampMax = "10.0", Units = "s"))
+	float DoorMoveSeconds = 0.8f;
+
+	/** DoorMoveSeconds, clamped. */
+	float GetDoorMoveSeconds() const { return FMath::Clamp(DoorMoveSeconds, 0.1f, 10.f); }
 
 	/** Normal-time seconds the home hangar's entry door takes to close behind the player once wholly inside the hangar. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Prologue", meta = (ClampMin = "0.5", ClampMax = "30.0", Units = "s"))
@@ -1427,6 +1631,9 @@ public:
 	/** ScanMemory of the project settings (clamped where it is pushed, by the lidar). */
 	static const FScanMemory& GetScanMemory() { return Get()->ScanMemory; }
 
+	/** ScanReveal of the project settings (clamped where it is pushed, by the lidar). */
+	static const FScanReveal& GetScanReveal() { return Get()->ScanReveal; }
+
 	/** InteractableScanChannel of the project settings, clamped to [1, 4]. */
 	static int32 GetInteractableScanChannel() { return FMath::Clamp(Get()->InteractableScanChannel, 1, 4); }
 
@@ -1438,6 +1645,9 @@ public:
 
 	/** The screens' surface (loaded on first use), or null when none is set. */
 	static UMaterialInterface* GetScreenMaterial() { return Get()->ScreenMaterial.LoadSynchronous(); }
+
+	/** LampGlowLevel, clamped. */
+	static float GetLampGlowLevel() { return FMath::Clamp(Get()->LampGlowLevel, 0.f, 20.f); }
 
 	/** TwinAIWakeCost and TwinAIPartCost, clamped. */
 	static int32 GetTwinAIWakeCost() { return FMath::Clamp(Get()->TwinAIWakeCost, 0, 99); }

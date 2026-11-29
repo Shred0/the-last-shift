@@ -152,8 +152,20 @@ struct FLidarScanSlot
 	/** World time at which the scan was taken (the clock of the pulse and of the lines' growth). */
 	double StartWorldTime = 0.0;
 
+	/**
+	 * World time at which the scan's points were spawned (ActivateScanPoints): the start of their age, the clock of their
+	 * fade and of the reveal. Negative until they are.
+	 */
+	double PointsWorldTime = -1.0;
+
 	/** Last growth fraction of the lines pushed to the slot's system, negative when none. */
 	float PushedLinkGrowth = -1.f;
+
+	/**
+	 * The slot's scan holds injected points that move (a source asked for a tremor or a pulse and at least one of its
+	 * uploaded points has a MotionWeight above 0): only then is the motion clock (User.InjectedMotionSeconds) pushed.
+	 */
+	bool bInjectedMotion = false;
 
 	/** The capture of the slot's scan as the scan memory reads it (pose, size, sampling values at scan time). */
 	UPROPERTY(Transient)
@@ -790,6 +802,49 @@ public:
 	static bool MemoryRemovesPoint(const FVector& SurfacePosition, const FVector& Normal, const FLidarMemoryCapture& Own,
 		const FLidarMemoryCapture& Newer, TConstArrayView<float> NewerDepth, float Ratio, float Tolerance);
 
+	// --- Reveal (applied from the next scan) ---
+
+	/**
+	 * Reveal by distance: a scan's points appear in a front that spreads from the scan's origin. A point at distance d from
+	 * the capture origin is drawn from min(d / RevealSpeed, RevealMaxSeconds) after its scan's points appear, and not
+	 * before; a line is drawn once both of its points are, and grows from then over LinkSeconds as lines always grow. The
+	 * clock is the points' own age (the clock of their fade: world time, it stands still while the game is paused).
+	 * Captured points, injected points (by the distance of their own place) and lines follow the one front. Display only:
+	 * a point not yet revealed exists as before and is not drawn; what a scan captures, keeps, thins, cuts, injects and
+	 * links, and the clocks of its fades, do not change. With RevealSpeed or RevealMaxSeconds at 0 the reveal is off, and
+	 * the points, the lines, the counts and the pixels are those of a component without it. In cm a second.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lidar|Reveal", meta = (ClampMin = "0.0", ClampMax = "1000000.0", UIMin = "0.0", UIMax = "10000.0", Units = "CentimetersPerSecond"))
+	float RevealSpeed = 0.f;
+
+	/** Reveal: the latest a point of a scan appears, whatever its distance (0 = the reveal off). Applied from the next scan. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lidar|Reveal", meta = (ClampMin = "0.0", ClampMax = "10.0", UIMin = "0.0", UIMax = "2.0", Units = "s"))
+	float RevealMaxSeconds = 0.f;
+
+	/** Sets RevealSpeed and RevealMaxSeconds (clamped), from the next scan; either at 0 switches the reveal off. */
+	UFUNCTION(BlueprintCallable, Category = "Lidar|Reveal")
+	void SetReveal(float InSpeed, float InMaxSeconds);
+
+	/** True when the next scan reveals its points by distance (RevealSpeed and RevealMaxSeconds both above 0). */
+	UFUNCTION(BlueprintPure, Category = "Lidar|Reveal")
+	bool IsRevealOn() const;
+
+	/**
+	 * The reveal's rule as the point system applies it: the age at which a point at Distance (cm) from its scan's origin is
+	 * first drawn, min(Distance / Speed, MaxSeconds); 0 when the reveal is off (Speed or MaxSeconds at 0). A reference for
+	 * tests; the point system does not call it.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Lidar|Reveal")
+	static float GetRevealSeconds(float Distance, float Speed, float MaxSeconds);
+
+	/**
+	 * Age of an alive scan's points: the seconds its point system has simulated since they were spawned (the particles' own
+	 * age, the clock of their fade and of the reveal: it stands still while the game is paused, and a long frame advances it
+	 * by no more than Niagara lets one tick). -1 when no alive scan has that index or its points have not been spawned yet.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Lidar|Reveal")
+	float GetScanPointAge(int32 ScanIndex) const;
+
 	// --- Injected (applied on the next scan) ---
 
 	/** Upper bound on the points all sources together add to one scan; points beyond it are dropped. */
@@ -902,11 +957,13 @@ private:
 	float ResolveViewPixelScale() const;
 	void UpdateViewPixelScale();
 	void PushLiveParameters(const FLidarScanSlot& Slot) const;
+	/** Pushes the injected points' motion clock (User.InjectedMotionSeconds) to a slot whose scan has moving points; nothing otherwise. */
+	void PushMotionClock(const FLidarScanSlot& Slot) const;
 	void ReleaseSlot(FLidarScanSlot& Slot);
 	void BroadcastScanCompleted(int32 ScanIndex);
 
 	/** Gathers every source for this scan, filters by coverage and the cap, and hands the points to the slot's system. */
-	void InjectPoints(const FLidarScanSlot& Slot, UTextureRenderTarget2D* Target);
+	void InjectPoints(FLidarScanSlot& Slot, UTextureRenderTarget2D* Target);
 
 	/** CPU count of uploaded points that lie behind the captured depth (see bVerifyInjectedOcclusion). */
 	int32 CountBehindCapturedDepth(UTextureRenderTarget2D* Target, const FLidarScanContext& Context) const;
@@ -1027,6 +1084,8 @@ private:
 	TArray<FVector2D> InjectedParams;
 	TArray<FVector2D> InjectedTransient;
 	TArray<float> InjectedBehindWeight;
+	/** Per injected point: (tremor radius, tremor rate, pulse share, pulse rate), see the contract comment. */
+	TArray<FLinearColor> InjectedMotion;
 
 	/** World size of one screen pixel at unit view depth for the current view, last value pushed to the scans. */
 	float ViewPixelScale = 0.f;

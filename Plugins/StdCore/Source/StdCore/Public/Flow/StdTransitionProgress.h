@@ -32,6 +32,8 @@ struct STDCORE_API FStdTransitionProgress
 
 	float GetBarFraction() const { return Bar; }
 	float GetMarkerFraction() const { return Marker; }
+	/** The marker's own clock: the covered time it has crossed (its fraction times the covered time), standing while it stands. */
+	float GetMarkerSeconds() const { return Marker * CoveredTarget; }
 	/** Where the marker stands across the screen, 0 (left edge) to 1 (right edge): the fraction, or 1 minus it from right to left. */
 	float GetMarkerPosition() const { return bMarkerRightToLeft ? 1.f - Marker : Marker; }
 	bool IsMarkerRightToLeft() const { return bMarkerRightToLeft; }
@@ -61,8 +63,27 @@ struct STDCORE_API FStdTransitionLayout
 	FLinearColor MarkerColor = FLinearColor::Transparent;
 
 	/**
+	 * The marker is a frame of the sheet (UStdProjectSettings::TransitionMarkerSheet): MarkerSize is the sheet's size on
+	 * screen, its centre where the plain marker's centre would be; MarkerFrame the frame shown, MarkerUV its cell of the
+	 * texture (0..1), bMarkerMirrored the image flipped left to right.
+	 */
+	bool bMarkerSheet = false;
+	int32 MarkerFrame = INDEX_NONE;
+	FBox2f MarkerUV = FBox2f(FVector2f::ZeroVector, FVector2f::UnitVector);
+	bool bMarkerMirrored = false;
+
+	/**
 	 * The layout for Settings (switches, sizes, colours) on a screen of ScreenSize, with Progress, at overlay opacity Alpha
-	 * (colours are multiplied by it; nothing is shown at 0).
+	 * (colours are multiplied by it; nothing is shown at 0). The marker as without a sheet.
 	 */
 	static FStdTransitionLayout Compute(const UStdProjectSettings& Settings, const FVector2f& ScreenSize, const FStdTransitionProgress& Progress, float Alpha);
+
+	/**
+	 * As above; bUseSheet: the marker is a frame of the settings' sheet (the caller knows it is set and loaded: the overlay,
+	 * UStdFlowSubsystem::ComputeTransitionLayout), else as without a sheet.
+	 */
+	static FStdTransitionLayout Compute(const UStdProjectSettings& Settings, const FVector2f& ScreenSize, const FStdTransitionProgress& Progress, float Alpha, bool bUseSheet);
+
+	/** The sheet's frame on the marker's clock: floor(marker seconds x frames a second), looped over the sheet's frames. */
+	static int32 SheetFrame(const UStdProjectSettings& Settings, const FStdTransitionProgress& Progress);
 };

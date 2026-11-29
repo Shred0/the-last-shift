@@ -142,6 +142,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Std Core|Flow")
 	bool IsTransitionMarkerShown() const;
 
+	/** The marker is drawn now as a frame of its sheet (UStdProjectSettings::TransitionMarkerSheet, set and loaded). */
+	UFUNCTION(BlueprintPure, Category = "Std Core|Flow")
+	bool IsTransitionMarkerSheetShown() const;
+
+	/** The sheet's frame the marker shows now, on the marker's own clock; -1 when no sheet is drawn. */
+	UFUNCTION(BlueprintPure, Category = "Std Core|Flow")
+	int32 GetTransitionMarkerFrame() const;
+
+	/** The bar and the marker exactly as the covered screen draws them now, on a screen of ScreenSize (Slate units). */
+	FStdTransitionLayout ComputeTransitionLayout(const FVector2f& ScreenSize) const;
+
 	/** The minimum covered time of the current transition (0 when none runs). */
 	UFUNCTION(BlueprintPure, Category = "Std Core|Flow", meta = (Units = "s"))
 	float GetMinCoveredSeconds() const { return IsTransitioning() ? MinCoveredSeconds : 0.f; }
@@ -203,12 +214,25 @@ private:
 	/** The destination is ready when the new map has arrived and no cover hold is left: the bar is full. */
 	void UpdateReadyProgress();
 
+	/** Loads the marker's sheet when the setting names another texture than the one loaded, or clears it when it names none. */
+	void RefreshMarkerSheet();
+
+	/** The sheet is set and loaded: the marker is drawn as its frames. */
+	bool HasMarkerSheet() const;
+
 	/** Bar and marker of the current covered period. */
 	FStdTransitionProgress Progress;
 
 	/** Brush of UStdProjectSettings::TransitionMarkerImage (no resource: plain rectangle). Keeps the image loaded. */
 	UPROPERTY(Transient)
 	FSlateBrush MarkerBrush;
+
+	/** Brush of UStdProjectSettings::TransitionMarkerSheet (no resource: no sheet). Keeps the texture loaded. */
+	UPROPERTY(Transient)
+	FSlateBrush SheetBrush;
+
+	/** The setting the sheet brush was loaded from (empty: none). */
+	FSoftObjectPath LoadedSheet;
 
 	TSet<FName> CoverHolds;
 

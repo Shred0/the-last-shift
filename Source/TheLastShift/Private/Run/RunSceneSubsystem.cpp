@@ -231,6 +231,35 @@ FText URunSceneSubsystem::GetChooseLabel()
 	return NSLOCTEXT("TheLastShift", "ChamberChoose", "Choose");
 }
 
+FText URunSceneSubsystem::GetLegendLabel(FName Row)
+{
+	if (Row == TEXT("Scan"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendScan", "Structure");
+	}
+	if (Row == TEXT("Residue"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendResidue", "Residue");
+	}
+	if (Row == TEXT("Interactable"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendInteractable", "Terminals and doors");
+	}
+	if (Row == TEXT("Entity"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendEntity", "Marked");
+	}
+	if (Row == TEXT("Title"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendTitle", "Legend");
+	}
+	if (Row == TEXT("Back"))
+	{
+		return NSLOCTEXT("TheLastShift", "LegendBack", "Back");
+	}
+	return FText::GetEmpty();
+}
+
 void URunSceneSubsystem::SetChosenEnding(FName Ending)
 {
 	ChosenEnding = Ending;

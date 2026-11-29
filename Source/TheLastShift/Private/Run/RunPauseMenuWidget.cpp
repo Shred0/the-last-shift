@@ -10,6 +10,8 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Run/ArchiveScreenWidget.h"
+#include "Run/LegendScreenWidget.h"
+#include "Run/RunSceneSubsystem.h"
 #include "Run/RunSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RunPauseMenuWidget)
@@ -38,6 +40,10 @@ void URunPauseMenuWidget::NativeOnInitialized()
 	if (Button_Archive)
 	{
 		Button_Archive->OnClicked.AddUniqueDynamic(this, &URunPauseMenuWidget::HandleArchiveClicked);
+	}
+	if (Button_Legend)
+	{
+		Button_Legend->OnClicked.AddUniqueDynamic(this, &URunPauseMenuWidget::HandleLegendClicked);
 	}
 	RefreshEntries();
 	// StdCore binds Resume, Settings, Main menu and Quit and sets the default focus (Resume).
@@ -91,6 +97,7 @@ void URunPauseMenuWidget::BuildTree()
 
 	Button_Resume = AddButton(Main, TEXT("Button_Resume"), LOCTEXT("PauseResume", "Resume"));
 	Button_Archive = AddButton(Main, TEXT("Button_Archive"), ArchiveLabel);
+	Button_Legend = AddButton(Main, TEXT("Button_Legend"), URunSceneSubsystem::GetLegendLabel(TEXT("Title")));
 	Button_Settings = AddButton(Main, TEXT("Button_Settings"), LOCTEXT("PauseSettings", "Settings"));
 	Button_MainMenu = AddButton(Main, TEXT("Button_MainMenu"), LOCTEXT("PauseMainMenu", "Main menu"));
 	Button_Quit = AddButton(Main, TEXT("Button_Quit"), LOCTEXT("PauseQuit", "Quit"), true);
@@ -122,11 +129,20 @@ void URunPauseMenuWidget::RefreshEntries()
 	{
 		Button_Archive->SetVisibility(Run && Run->HasArchiveItems() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
+	if (Button_Legend)
+	{
+		Button_Legend->SetVisibility(ULegendScreenWidget::IsOfferedIn(GetWorld()) ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
 }
 
 void URunPauseMenuWidget::HandleArchiveClicked()
 {
 	OpenChildScreen(UArchiveScreenWidget::StaticClass());
+}
+
+void URunPauseMenuWidget::HandleLegendClicked()
+{
+	OpenChildScreen(ULegendScreenWidget::StaticClass());
 }
 
 #undef LOCTEXT_NAMESPACE

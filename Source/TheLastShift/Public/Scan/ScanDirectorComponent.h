@@ -9,6 +9,7 @@
 #include "Time/TimeState.h"
 #include "ScanDirectorComponent.generated.h"
 
+class UGameInstance;
 class ULidarScanComponent;
 class UTimeStateSubsystem;
 
@@ -111,6 +112,14 @@ public:
 
 	/** Debug only (tls.Lidar.Channels): every director leaves the lidar's colour channels off while this is set. */
 	static bool bChannelsOffForTest;
+
+	/**
+	 * Debug only, the one place that switches the scan's wave off for the tests: while it is set for a game instance, every
+	 * director of its worlds pushes the wave off (0, 0) to its lidar, at once and before every scan, instead of ScanReveal;
+	 * cleared, they push ScanReveal again. Set by the tls.* command hook (ScanRevealDebugCommands.cpp).
+	 */
+	static void SetRevealOffForTests(const UGameInstance* GameInstance, bool bOff);
+	static bool IsRevealOffForTests(const UWorld* World);
 #endif
 
 	UFUNCTION(BlueprintCallable, Category = "Scan")
@@ -173,6 +182,13 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Scan")
 	void ApplyScanMemory();
+
+	/**
+	 * Pushes ScanReveal of the project settings (its one owner: the wave's speed and its latest time) to the lidar, from the
+	 * next scan. Also done at BeginPlay and before every scan.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Scan")
+	void ApplyScanReveal();
 
 	/** Owner transform recorded at the last Stop (identity before the first Stop). */
 	UFUNCTION(BlueprintPure, Category = "Scan|State")

@@ -74,6 +74,12 @@ namespace LookDebug
 	static APlayerController* PC() { UWorld* World = W(); return World ? World->GetFirstPlayerController() : nullptr; }
 	static APawn* Pawn() { const APlayerController* C = PC(); return C ? C->GetPawn() : nullptr; }
 
+	/** A light's own material (its parent's name): the hologram's and the rack lights', the battery's glow and its hall's lit screens, the fixtures' lit plates (Brief 38). */
+	static bool IsLightMaterialName(const FString& BaseName)
+	{
+		return BaseName.Contains(TEXT("Hologram")) || BaseName == TEXT("M_BatteryGlow") || BaseName == TEXT("M_BatteryScreen") || BaseName == TEXT("M_LampGlow");
+	}
+
 	static FString MapName(const UWorld* World)
 	{
 		return World ? FPackageName::GetShortName(UWorld::RemovePIEPrefix(World->GetOutermost()->GetName())) : FString();
@@ -152,12 +158,12 @@ namespace LookDebug
 				UMaterialInterface* M = C->GetMaterial(S);
 				Mats += (S ? TEXT(", ") : TEXT("")) + GetNameSafe(M);
 				// A surface outside the families (not MI_Surface_*, not a light's own material: the hologram's, the rack lights' and,
-				// Brief 36B, the battery's glow and its hall's lit screens, all hidden while Stopped): named, to be found. A material
-				// made at runtime is named by the asset it was made from.
+				// Brief 36B, the battery's glow and its hall's lit screens, Brief 38, the fixtures' lit plates, all hidden while
+				// Stopped): named, to be found. A material made at runtime is named by the asset it was made from.
 				const UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(M);
 				const FString MatName = Mid && Mid->Parent ? GetNameSafe(Mid->Parent) : GetNameSafe(M);
 				const FString BaseName = M && M->GetMaterial() ? M->GetMaterial()->GetName() : FString();
-				const bool bLight = BaseName.Contains(TEXT("Hologram")) || BaseName == TEXT("M_BatteryGlow") || BaseName == TEXT("M_BatteryScreen");
+				const bool bLight = IsLightMaterialName(BaseName);
 				if (!MatName.StartsWith(TEXT("MI_Surface_")) && !bLight && C->bRenderInMainPass)
 				{
 					UE_LOG(LogTheLastShift, Display, TEXT("  OUTSIDE THE FAMILIES: %s on %s of %s"), *MatName, *C->GetName(), *GetNameSafe(C->GetOwner()));
@@ -184,6 +190,7 @@ namespace LookDebug
 			UE_LOG(LogTheLastShift, Display, TEXT("  FAMILY %s: %d meshes and instances"), *F.Key, F.Value);
 		}
 		int32 Bad = 0;
+		int32 EmissiveNotLight = 0;
 		for (UMaterial* M : Bases)
 		{
 			const bool bOpaque = M->GetBlendMode() == BLEND_Opaque;
@@ -192,15 +199,22 @@ namespace LookDebug
 			const bool bPdo = M->HasPixelDepthOffsetConnected();
 			const bool bDisp = M->HasDisplacementConnected();
 			const bool bSurface = M->GetName().StartsWith(TEXT("M_Surface"));
+			const bool bLightMaterial = IsLightMaterialName(M->GetName());
 			if (bSurface && (!bOpaque || bEmissive || bWpo || bPdo || bDisp))
 			{
 				++Bad;
 			}
+			// Brief 38: emissive is allowed only on a light's own material (hidden while Stopped, never in a scan's capture).
+			if (bEmissive && !bLightMaterial)
+			{
+				++EmissiveNotLight;
+			}
 			UE_LOG(LogTheLastShift, Display, TEXT("  MATERIAL %s: opaque %d, emissive %d, world position offset %d, pixel depth offset %d, displacement %d%s"), *M->GetName(),
-				bOpaque ? 1 : 0, bEmissive ? 1 : 0, bWpo ? 1 : 0, bPdo ? 1 : 0, bDisp ? 1 : 0, bSurface ? TEXT(" (a surface material)") : TEXT(""));
+				bOpaque ? 1 : 0, bEmissive ? 1 : 0, bWpo ? 1 : 0, bPdo ? 1 : 0, bDisp ? 1 : 0,
+				bSurface ? TEXT(" (a surface material)") : (bLightMaterial ? TEXT(" (a light's material)") : TEXT("")));
 		}
-		UE_LOG(LogTheLastShift, Display, TEXT("LOOK map %s: %d meshes and materials, %d families, %d surface materials not opaque or with emissive, offset or displacement; M_Greybox shown %d times"),
-			*MapName(World), Uses.Num(), Families.Num(), Bad, Families.FindRef(TEXT("M_Greybox")));
+		UE_LOG(LogTheLastShift, Display, TEXT("LOOK map %s: %d meshes and materials, %d families, %d surface materials not opaque or with emissive, offset or displacement; %d emissive materials that are not a light's; M_Greybox shown %d times"),
+			*MapName(World), Uses.Num(), Families.Num(), Bad, EmissiveNotLight, Families.FindRef(TEXT("M_Greybox")));
 	}
 
 	// --- tls.Look.Set / Text / EngineerTone / Print ---

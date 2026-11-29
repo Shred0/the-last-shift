@@ -2,6 +2,7 @@
 
 #include "Scan/ScanDirectorComponent.h"
 
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Entity/Entity.h"
 #include "GameFramework/Actor.h"
@@ -14,6 +15,7 @@
 #include "TheLastShift.h"
 #include "Time/TimeStateSubsystem.h"
 #include "TimerManager.h"
+#include "UObject/UObjectIterator.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ScanDirectorComponent)
 
@@ -113,6 +115,31 @@ int32 UScanDirectorComponent::GetPointSourcePriority(const UObject* Source)
 
 #if !UE_BUILD_SHIPPING
 bool UScanDirectorComponent::bChannelsOffForTest = false;
+
+namespace ScanDirector
+{
+	/** The game instance whose worlds have the wave off for a test's run (null: none). */
+	static TWeakObjectPtr<const UGameInstance> RevealOffForTests;
+}
+
+void UScanDirectorComponent::SetRevealOffForTests(const UGameInstance* GameInstance, bool bOff)
+{
+	ScanDirector::RevealOffForTests = bOff ? GameInstance : nullptr;
+	for (TObjectIterator<UScanDirectorComponent> It; It; ++It)
+	{
+		const UWorld* World = It->GetWorld();
+		if (World && World->IsGameWorld() && It->HasBegunPlay())
+		{
+			It->ApplyScanReveal();
+		}
+	}
+}
+
+bool UScanDirectorComponent::IsRevealOffForTests(const UWorld* World)
+{
+	const UGameInstance* Off = ScanDirector::RevealOffForTests.Get();
+	return Off && World && World->GetGameInstance() == Off;
+}
 
 void UScanDirectorComponent::RegisterPointSourceAtPriorityForTest(TScriptInterface<ILidarPointSource> Source, int32 Priority)
 {
@@ -434,6 +461,21 @@ void UScanDirectorComponent::ApplyScanColor()
 	ApplyScanOcclusion();
 	ApplyScanLinks();
 	ApplyScanMemory();
+	ApplyScanReveal();
+}
+
+void UScanDirectorComponent::ApplyScanReveal()
+{
+	if (ULidarScanComponent* Lidar = ResolveLidarScan())
+	{
+		const FScanReveal& Reveal = UTheLastShiftSettings::GetScanReveal();
+		bool bOn = Reveal.IsOn();
+#if !UE_BUILD_SHIPPING
+		bOn &= !IsRevealOffForTests(GetWorld());
+#endif
+		// The lidar's speed is in cm a second.
+		Lidar->SetReveal(bOn ? Reveal.SpeedMetresPerSecond * 100.f : 0.f, bOn ? Reveal.MaxSeconds : 0.f);
+	}
 }
 
 void UScanDirectorComponent::ApplyScanMemory()

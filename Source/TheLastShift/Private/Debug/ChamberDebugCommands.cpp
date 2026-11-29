@@ -20,6 +20,7 @@
 #include "Audio/GameAudioSubsystem.h"
 #include "Area/AreaGenerator.h"
 #include "Blueprint/WidgetTree.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/AudioComponent.h"
 #include "Components/Border.h"
 #include "Components/CapsuleComponent.h"
@@ -27,6 +28,7 @@
 #include "Components/Button.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PanelWidget.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/ProgressBar.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextBlock.h"
@@ -43,6 +45,7 @@
 #include "Engine/Light.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/UserInterfaceSettings.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -66,10 +69,13 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Narrative/NarrativeRows.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "RHI.h"
+#include "RenderingThread.h"
+#include "TextureResource.h"
 #include "Sound/SoundWave.h"
 #include "Prologue/PrologueMonitorRoom.h"
 #include "Prologue/PrologueReturn.h"
@@ -294,6 +300,8 @@ namespace ChamberDebug
 		bool bWasInChamber = false;
 		/** tls.Chamber.Flicker: no fixture installed, the save not touched. */
 		bool bNoSaveTouch = false;
+		/** Where the shots go (Saved/Screenshots/<folder>): tls.ChamberCheck's Brief44, tls.Chamber.Flicker's Brief48. */
+		FString ShotFolder = TEXT("Brief44");
 		// Brief 36B: the hall.
 		TArray<FVector> Route;
 		int32 RouteNext = -1;
@@ -325,6 +333,17 @@ namespace ChamberDebug
 		double AftermathLastRun = -1.0;
 		float SavedReach = 230.f;
 		float SavedAftermath = 3.f;
+		float SavedAftermathHold = 3.f;
+		/** The hall as the aftermath left it, read when the hold began. */
+		float HoldGlow = 0.f, HoldLights = 0.f, HoldHum = 0.f, HoldRings = 0.f, HoldGauge = 0.f;
+		int32 HoldLit = 0;
+		/** The ring test: the ring, its turn at the first pose, the pose, and its captures there. */
+		int32 RingIndex = -1;
+		float RingTurnStart = 0.f;
+		FVector RingEye = FVector::ZeroVector;
+		FRotator RingRot = FRotator::ZeroRotator;
+		float RingFov = 90.f;
+		TArray<FLinearColor> RingA, RingA0, RingDepthA;
 		FGameSoundSlot SavedHum;
 		FVector PawnAt = FVector::ZeroVector;
 		FRotator ControlAt = FRotator::ZeroRotator;
@@ -510,7 +529,7 @@ namespace ChamberDebug
 		}
 		TArray64<uint8> Png;
 		FImageUtils::PNGCompressImageArray(Rect.Width(), Rect.Height(), TArrayView64<const FColor>(Crop.GetData(), Crop.Num()), Png);
-		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief36B"), GRun.ShotName + TEXT(".png")));
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), GRun.ShotFolder, GRun.ShotName + TEXT(".png")));
 		if (!GRun.ShotName.IsEmpty())
 		{
 			IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
@@ -551,6 +570,7 @@ namespace ChamberDebug
 		Mutable->ChoiceHoldSeconds = GRun.SavedHold;
 		Mutable->ChoiceTerminalReachCm = GRun.SavedReach;
 		Mutable->ChoiceAftermathSeconds = GRun.SavedAftermath;
+		Mutable->AftermathHoldSeconds = GRun.SavedAftermathHold;
 		Mutable->Audio.ChamberHum = GRun.SavedHum;
 		AChamberBattery::SetSessionBattery(-1.f);
 		if (AChamberBattery* B = AChamberBattery::Find(W()))
@@ -646,13 +666,13 @@ namespace ChamberDebug
 			{
 				++GRun.EarlyPrompts;
 			}
-			if (const UInteractPromptWidget* P = Prompt(); C->GetChamberState() == EEpilogueChamberState::Aftermath && ((P && P->GetMode() != EInteractPromptMode::Hidden) || (C->Terminal && C->Terminal->OffersChoice())))
+			if (const UInteractPromptWidget* P = Prompt(); (C->GetChamberState() == EEpilogueChamberState::Aftermath || C->GetChamberState() == EEpilogueChamberState::Hold) && ((P && P->GetMode() != EInteractPromptMode::Hidden) || (C->Terminal && C->Terminal->OffersChoice())))
 			{
 				++GRun.AftermathPrompts;
 			}
 			// The longest frame of the run's clock from the choice to the ending's travel, the frame that crosses the aftermath's end
 			// included: the aftermath ends at the first frame past its length, and the ending is asked the frame after.
-			if (C->GetChosenRunSeconds() >= 0.f && (C->GetChamberState() == EEpilogueChamberState::Aftermath || (C->GetChamberState() == EEpilogueChamberState::Ended && GRun.AftermathLastRun >= 0.0)))
+			if (C->GetChosenRunSeconds() >= 0.f && (C->GetChamberState() == EEpilogueChamberState::Aftermath || C->GetChamberState() == EEpilogueChamberState::Hold || (C->GetChamberState() == EEpilogueChamberState::Ended && GRun.AftermathLastRun >= 0.0)))
 			{
 				if (GRun.AftermathLastRun >= 0.0)
 				{
@@ -1185,6 +1205,101 @@ namespace ChamberDebug
 			}
 		}
 		return Max;
+	}
+
+	// --- The rings' surface (follow-up of the battery's hall): base colour captures of one ring alone ---
+
+	static const int32 RingCaptureW = 640;
+	static const int32 RingCaptureH = 360;
+
+	/**
+	 * Captures Ring alone (the show-only list) from Eye along Rotation, FovDeg across: its base colour (no light, so the
+	 * light falling on it does not count) or its scene depth (nothing drawn reads as a very large depth). Empty on failure.
+	 */
+	static bool CaptureRing(UStaticMeshComponent* Ring, const FVector& Eye, const FRotator& Rotation, float FovDeg, bool bDepth, TArray<FLinearColor>& Out)
+	{
+		Out.Reset();
+		UWorld* World = W();
+		APawn* P = Pawn();
+		if (!World || !P || !Ring)
+		{
+			return false;
+		}
+		UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>(GetTransientPackage());
+		Target->RenderTargetFormat = RTF_RGBA32f;
+		Target->ClearColor = bDepth ? FLinearColor(1.0e9f, 0.f, 0.f, 0.f) : FLinearColor::Black;
+		Target->InitAutoFormat(RingCaptureW, RingCaptureH);
+		Target->UpdateResourceImmediate(true);
+		USceneCaptureComponent2D* Capture = NewObject<USceneCaptureComponent2D>(P);
+		Capture->bCaptureEveryFrame = false;
+		Capture->bCaptureOnMovement = false;
+		Capture->CaptureSource = bDepth ? SCS_SceneDepth : SCS_BaseColor;
+		Capture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+		Capture->ShowOnlyComponents.Add(Ring);
+		Capture->FOVAngle = FovDeg;
+		Capture->TextureTarget = Target;
+		Capture->RegisterComponentWithWorld(World);
+		Capture->SetWorldLocationAndRotation(Eye, Rotation);
+		Capture->CaptureScene();
+		FlushRenderingCommands();
+		FTextureRenderTargetResource* Resource = Target->GameThread_GetRenderTargetResource();
+		const bool bOk = Resource && Resource->ReadLinearColorPixels(Out) && Out.Num() == RingCaptureW * RingCaptureH;
+		Capture->DestroyComponent();
+		return bOk;
+	}
+
+	/** Captures the ring's base colour with its surface mapped in its own space (ObjectSpace 1) and in world space (0). */
+	static bool CaptureRingBoth(UStaticMeshComponent* Ring, const FVector& Eye, const FRotator& Rotation, float FovDeg, TArray<FLinearColor>& OutOwn, TArray<FLinearColor>& OutWorld)
+	{
+		UMaterialInstanceDynamic* Mid = Bat() ? Bat()->GetRingMaterial() : nullptr;
+		if (!Mid)
+		{
+			return false;
+		}
+		const bool bOwn = CaptureRing(Ring, Eye, Rotation, FovDeg, false, OutOwn);
+		Mid->SetScalarParameterValue(TEXT("ObjectSpace"), 0.f);
+		const bool bWorld = CaptureRing(Ring, Eye, Rotation, FovDeg, false, OutWorld);
+		Mid->SetScalarParameterValue(TEXT("ObjectSpace"), 1.f);
+		return bOwn && bWorld;
+	}
+
+	/**
+	 * Mean and share above 4 levels of the difference over the ring's pixels: 8-bit levels of the base colour as shown on
+	 * screen (sRGB), its largest channel. The battery's family is dark (a linear base colour near 0.035), so its details
+	 * differ by a fraction of a level in linear terms and by a few once encoded for the screen.
+	 */
+	static void CompareRing(const TArray<FLinearColor>& A, const TArray<FLinearColor>& B, const TArray<FLinearColor>& DepthA, const TArray<FLinearColor>& DepthB, double& OutMean,
+		double& OutShare, int32& OutPixels)
+	{
+		OutMean = OutShare = 0.0;
+		OutPixels = 0;
+		int32 Above = 0;
+		for (int32 I = 0; I < A.Num() && I < B.Num() && I < DepthA.Num() && I < DepthB.Num(); ++I)
+		{
+			if (DepthA[I].R > 1.0e7f || DepthB[I].R > 1.0e7f)
+			{
+				continue;
+			}
+			const FColor SA = FLinearColor(A[I].R, A[I].G, A[I].B, 1.f).ToFColorSRGB();
+			const FColor SB = FLinearColor(B[I].R, B[I].G, B[I].B, 1.f).ToFColorSRGB();
+			const double D = FMath::Max3(FMath::Abs(SA.R - SB.R), FMath::Abs(SA.G - SB.G), FMath::Abs(SA.B - SB.B));
+			OutMean += D;
+			Above += D > 4.0 ? 1 : 0;
+			++OutPixels;
+		}
+		if (OutPixels > 0)
+		{
+			OutMean /= OutPixels;
+			OutShare = static_cast<double>(Above) / OutPixels;
+		}
+	}
+
+	/** Eye and Rotation turned by Degrees about the vertical through Pivot. */
+	static void OrbitView(const FVector& Pivot, float Degrees, FVector& InOutEye, FRotator& InOutRotation)
+	{
+		const FQuat Turn(FVector::UpVector, FMath::DegreesToRadians(Degrees));
+		InOutEye = Pivot + Turn.RotateVector(InOutEye - Pivot);
+		InOutRotation = (Turn * InOutRotation.Quaternion()).Rotator();
 	}
 
 	/** Waits for the last requested shot to be written. */
@@ -1871,20 +1986,44 @@ namespace ChamberDebug
 		// --- Criteria 5 to 8: the battery's surface and light, the rings, the monitors; the hum ---
 		S.Add(Do(TEXT("surface: the battery's family"), []()
 		{
+			// The printed circuit is gone: the battery's family is M_Surface's, with its own values (darker than the objects').
 			const UMaterialInterface* MI = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/TheLastShift/Art/Materials/MI_Surface_Battery.MI_Surface_Battery"));
 			const UMaterial* Base = MI ? MI->GetMaterial() : nullptr;
-			Check(Base && Base->GetName() == TEXT("M_SurfaceBattery") && Base->GetBlendMode() == BLEND_Opaque && !Base->HasEmissiveColorConnected() && !Base->HasVertexPositionOffsetConnected()
-				&& !Base->HasPixelDepthOffsetConnected() && !Base->HasDisplacementConnected(),
-				FString::Printf(TEXT("surface: MI_Surface_Battery on %s: opaque, not emissive, no vertex and no depth moved"), *GetNameSafe(Base)));
-			int32 OnBattery = 0, Wrong = 0;
+			const bool bCircuitGone = !FPackageName::DoesPackageExist(TEXT("/Game/TheLastShift/Art/Materials/M_SurfaceBattery"));
+			float WorldSpace = -1.f;
+			if (MI)
+			{
+				MI->GetScalarParameterValue(TEXT("ObjectSpace"), WorldSpace);
+			}
+			Check(Base && Base->GetName() == TEXT("M_Surface") && bCircuitGone && Base->GetBlendMode() == BLEND_Opaque && !Base->HasEmissiveColorConnected() && !Base->HasVertexPositionOffsetConnected()
+				&& !Base->HasPixelDepthOffsetConnected() && !Base->HasDisplacementConnected() && WorldSpace == 0.f,
+				FString::Printf(TEXT("surface: MI_Surface_Battery on %s (M_SurfaceBattery and its circuit gone: %d), mapped in world space (ObjectSpace %.0f): opaque, not emissive, no vertex and no depth moved"),
+					*GetNameSafe(Base), bCircuitGone ? 1 : 0, WorldSpace));
+			int32 OnBattery = 0, RingsOwn = 0, Wrong = 0;
+			const UMaterialInstanceDynamic* RingMid = Bat() ? Bat()->GetRingMaterial() : nullptr;
+			float RingSpace = -1.f;
+			if (RingMid)
+			{
+				RingMid->GetScalarParameterValue(TEXT("ObjectSpace"), RingSpace);
+			}
 			for (const TCHAR* N : { TEXT("SM_BatteryTier"), TEXT("SM_BatteryTierB"), TEXT("SM_BatteryRing"), TEXT("SM_BatterySpine"), TEXT("SM_BatteryDuct"), TEXT("SM_BatteryDuctSocket") })
 			{
+				const bool bRing = FCString::Strcmp(N, TEXT("SM_BatteryRing")) == 0;
 				for (const UStaticMeshComponent* C : MeshComps(N))
 				{
-					(C->GetMaterial(0) == MI ? OnBattery : Wrong) += 1;
+					if (bRing)
+					{
+						(RingMid && C->GetMaterial(0) == RingMid && RingMid->Parent == MI && RingSpace == 1.f ? RingsOwn : Wrong) += 1;
+					}
+					else
+					{
+						(C->GetMaterial(0) == MI ? OnBattery : Wrong) += 1;
+					}
 				}
 			}
-			Check(OnBattery == 12 + 11 + 48 + 10 + 2 && Wrong == 0, FString::Printf(TEXT("surface: the tiers, rings, spines, ducts and sockets in MI_Surface_Battery (%d, %d not)"), OnBattery, Wrong));
+			Check(OnBattery == 12 + 48 + 10 + 2 && RingsOwn == 11 && Wrong == 0,
+				FString::Printf(TEXT("surface: the tiers, spines, ducts and sockets in MI_Surface_Battery (%d); the 11 rings in it mapped in their own space (ObjectSpace %.0f: %d); %d not"),
+					OnBattery, RingSpace, RingsOwn, Wrong));
 			StandOn(FVector(0.f, 620.f, 0.f), 300.f);
 			LookAt(FVector(0.f, 300.f, 520.f));
 			return 0.5f;
@@ -1892,6 +2031,70 @@ namespace ChamberDebug
 		AddShotWait(S, TEXT("07_Tier_From3m"));
 		S.Add(Do(TEXT("surface: from 12 m"), []() { StandOn(FVector(0.f, 1500.f, 0.f), 300.f); LookAt(FVector(0.f, 300.f, 700.f)); return 0.5f; }));
 		AddShotWait(S, TEXT("08_Tier_From12m"));
+		// A ring turning: its surface turns with it. The ring nearest the eye's height, from 3 m, two shots 20 degrees apart; and
+		// its base colour alone (no light) from the first pose, against the same from that pose turned with the ring: mapped in
+		// its own space they match; mapped in the world they do not (the control: the same captures at ObjectSpace 0).
+		S.Add(Do(TEXT("ring: the pose, 3 m from a ring"), []()
+		{
+			const AChamberBattery* B = Bat();
+			GRun.RingIndex = -1;
+			float Best = TNumericLimits<float>::Max();
+			for (int32 I = 0; I < B->GetRings().Num(); ++I)
+			{
+				const float D = FMath::Abs(static_cast<float>(B->GetRings()[I]->Bounds.Origin.Z) - 520.f);
+				if (D < Best)
+				{
+					Best = D;
+					GRun.RingIndex = I;
+				}
+			}
+			const UStaticMeshComponent* Ring = B->GetRings().IsValidIndex(GRun.RingIndex) ? B->GetRings()[GRun.RingIndex].Get() : nullptr;
+			const float Radius = Ring ? static_cast<float>(Ring->Bounds.BoxExtent.X) : 250.f;
+			const float Z = Ring ? static_cast<float>(Ring->Bounds.Origin.Z) : 520.f;
+			StandOn(FVector(0.f, Radius + 300.f, 0.f), 300.f);
+			LookAt(FVector(0.f, Radius, Z));
+			Note(FString::Printf(TEXT("ring: ring %d of %d (centre at %.0f cm, radius %.0f cm), seen from %.0f cm off its outer face"), GRun.RingIndex, B->GetRings().Num(), Z, Radius, 300.f));
+			return 0.5f;
+		}));
+		AddShotWait(S, TEXT("09_Ring_A"), []()
+		{
+			const AChamberBattery* B = Bat();
+			UStaticMeshComponent* Ring = B->GetRings().IsValidIndex(GRun.RingIndex) ? B->GetRings()[GRun.RingIndex].Get() : nullptr;
+			const APlayerCameraManager* Cam = PC()->PlayerCameraManager;
+			GRun.RingEye = Cam->GetCameraLocation();
+			GRun.RingRot = Cam->GetCameraRotation();
+			GRun.RingFov = Cam->GetFOVAngle();
+			GRun.RingTurnStart = B->GetRingTurn(GRun.RingIndex);
+			const bool bOk = Ring && CaptureRingBoth(Ring, GRun.RingEye, GRun.RingRot, GRun.RingFov, GRun.RingA, GRun.RingA0) && CaptureRing(Ring, GRun.RingEye, GRun.RingRot, GRun.RingFov, true, GRun.RingDepthA);
+			Check(bOk, TEXT("ring: the base colour captures from the first pose"));
+			return 0.f;
+		});
+		S.Add(WaitFor(TEXT("ring: turned 20 degrees"), []()
+		{
+			const AChamberBattery* B = Bat();
+			return FMath::Abs(B->GetRingTurn(GRun.RingIndex) - GRun.RingTurnStart) >= 20.f;
+		}, 30.f));
+		AddShotWait(S, TEXT("09_Ring_B_20deg"), []()
+		{
+			const AChamberBattery* B = Bat();
+			UStaticMeshComponent* Ring = B->GetRings()[GRun.RingIndex].Get();
+			const float Turned = B->GetRingTurn(GRun.RingIndex) - GRun.RingTurnStart;
+			FVector Eye = GRun.RingEye;
+			FRotator Rotation = GRun.RingRot;
+			OrbitView(Ring->GetComponentLocation(), Turned, Eye, Rotation);
+			TArray<FLinearColor> Own, World, Depth, Still, StillDepth;
+			const bool bOk = CaptureRingBoth(Ring, Eye, Rotation, GRun.RingFov, Own, World) && CaptureRing(Ring, Eye, Rotation, GRun.RingFov, true, Depth)
+				&& CaptureRing(Ring, GRun.RingEye, GRun.RingRot, GRun.RingFov, false, Still) && CaptureRing(Ring, GRun.RingEye, GRun.RingRot, GRun.RingFov, true, StillDepth);
+			double OwnMean = 0.0, OwnShare = 0.0, WorldMean = 0.0, WorldShare = 0.0, PoseMean = 0.0, PoseShare = 0.0;
+			int32 OwnPixels = 0, WorldPixels = 0, PosePixels = 0;
+			CompareRing(GRun.RingA, Own, GRun.RingDepthA, Depth, OwnMean, OwnShare, OwnPixels);
+			CompareRing(GRun.RingA0, World, GRun.RingDepthA, Depth, WorldMean, WorldShare, WorldPixels);
+			CompareRing(GRun.RingA, Still, GRun.RingDepthA, StillDepth, PoseMean, PoseShare, PosePixels);
+			Check(bOk && OwnPixels > 5000 && OwnMean <= 1.0 && OwnShare <= 0.02 && WorldMean >= 0.5 && WorldMean > 4.0 * OwnMean,
+				FString::Printf(TEXT("ring: turned %.1f deg, its base colour seen from the first pose turned with it matches the first capture (%d pixels, mean %.2f levels as shown, %.2f%% above 4 levels): every detail turned with the ring; mapped in the world instead (control, ObjectSpace 0) it would not (mean %.2f levels, at least 0.5 and 4 times the first, %.2f%% above 4); from the one pose, 20 degrees apart: mean %.2f levels, %.2f%% above 4"),
+					Turned, OwnPixels, OwnMean, 100.0 * OwnShare, WorldMean, 100.0 * WorldShare, PoseMean, 100.0 * PoseShare));
+			return 0.f;
+		});
 		// The light: shown, its levels, its pulses.
 		S.Add(Do(TEXT("light: the glow in Normal time"), []()
 		{
@@ -2092,18 +2295,58 @@ namespace ChamberDebug
 		}));
 	}
 
-	/** Brief 36B: after a choice held through, the hall answers for ChoiceAftermathSeconds before the ending opens. */
+	/**
+	 * After a choice held through, the hall answers for ChoiceAftermathSeconds, each part reaching its end state at the end and
+	 * not before (checked in the aftermath's last second); then it holds still as the aftermath left it for AftermathHoldSeconds,
+	 * nothing answering the player; then the ending opens.
+	 */
 	static void AddAftermath(TArray<FStep>& S, const FString& L, FName Ending)
 	{
-		S.Add(WaitFor(L + TEXT(": the aftermath near its end"), []() { return Chamber()->GetAftermathAlpha() >= 0.97f || Chamber()->GetChamberState() == EEpilogueChamberState::Ended; }, 40.f, [L, Ending]()
+		// The aftermath's last second: nothing at its end state yet.
+		S.Add(WaitFor(L + TEXT(": the aftermath's last second"), []()
+		{
+			const float Seconds = Settings()->GetChoiceAftermathSeconds();
+			return Chamber()->GetAftermathAlpha() * Seconds >= Seconds - 0.9f || Chamber()->GetChamberState() != EEpilogueChamberState::Aftermath;
+		}, 40.f, [L, Ending]()
 		{
 			const AEpilogueChamber* C = Chamber();
 			const AChamberBattery* B = Bat();
 			const APrologueMonitorRoom* M = Mon();
 			const FBatteryLook Look = Settings()->GetBatteryLook();
 			const FGameAudio& A = Settings()->Audio;
-			Check(C->GetChamberState() == EEpilogueChamberState::Aftermath && C->GetEndingRunSeconds() < 0.f && TopScene() == nullptr && GRun.AftermathPrompts == 0,
-				FString::Printf(TEXT("%s: the hall answers before the ending opens; nothing answers the player during it (%d prompt frames)"), *L, GRun.AftermathPrompts));
+			const float Seconds = Settings()->GetChoiceAftermathSeconds();
+			const float Elapsed = C->GetAftermathAlpha() * Seconds;
+			const float Surge = 1.f + Settings()->GetAftermathSurge();
+			if (Ending == TEXT("Inject"))
+			{
+				Check(C->GetChamberState() == EEpilogueChamberState::Aftermath && B->GetGlowLevel() < Look.GlowLevelFull * Surge - 0.01f
+					&& Aud()->GetHumVolume() < A.GetVolume(EGameSound::ChamberHum) * A.GetHumVolumeFull() * Surge - 0.005f,
+					FString::Printf(TEXT("%s: at %.2f s of %.2f (its last second) not yet at its end: the glow %.3f below %.3f, the hum's volume %.3f below its surge"), *L, Elapsed, Seconds,
+						B->GetGlowLevel(), Look.GlowLevelFull * Surge, Aud()->GetHumVolume()));
+			}
+			else
+			{
+				Check(C->GetChamberState() == EEpilogueChamberState::Aftermath && M->GetLitShownCount() > 0 && Aud()->GetHumVolume() > 0.f && B->GetGlowLevel() > 0.f && B->GetRingSpeed() > 0.f,
+					FString::Printf(TEXT("%s: at %.2f s of %.2f (its last second) not yet at its end: %d monitors still lit, the hum at %.4f, the glow at %.3f, the rings at %.3f deg/s"), *L, Elapsed, Seconds,
+						M->GetLitShownCount(), Aud()->GetHumVolume(), B->GetGlowLevel(), B->GetRingSpeed()));
+			}
+			return 0.f;
+		}));
+		// The aftermath's end: every part at its end state; the hold begins.
+		S.Add(WaitFor(L + TEXT(": the aftermath's end, the hold begun"), []() { return Chamber()->GetChamberState() == EEpilogueChamberState::Hold || Chamber()->GetChamberState() == EEpilogueChamberState::Ended; }, 40.f, [L, Ending]()
+		{
+			const AEpilogueChamber* C = Chamber();
+			const AChamberBattery* B = Bat();
+			const APrologueMonitorRoom* M = Mon();
+			const FBatteryLook Look = Settings()->GetBatteryLook();
+			const FGameAudio& A = Settings()->Audio;
+			const float Seconds = Settings()->GetChoiceAftermathSeconds();
+			const float Took = C->GetHoldStartRunSeconds() - C->GetChosenRunSeconds();
+			const float Slack = 2.f * GRun.AftermathLongestFrame + 0.02f;
+			Check(C->GetChamberState() == EEpilogueChamberState::Hold && C->GetEndingRunSeconds() < 0.f && TopScene() == nullptr && GRun.AftermathPrompts == 0
+				&& Took >= Seconds - 0.02f && Took <= Seconds + Slack,
+				FString::Printf(TEXT("%s: the hall answered for %.3f s of the run's clock (ChoiceAftermathSeconds %.2f; within two frames, its longest %.3f s), then holds; no ending yet, nothing answered the player (%d prompt frames)"),
+					*L, Took, Seconds, GRun.AftermathLongestFrame, GRun.AftermathPrompts));
 			if (Ending == TEXT("Inject"))
 			{
 				Check(B->GetGlowLevel() > Look.GlowLevelFull && M->GetScreenLevel() >= 0.999f && M->GetLitShownCount() == M->GetLitPlates().Num(),
@@ -2117,23 +2360,49 @@ namespace ChamberDebug
 					&& FMath::Abs(C->GetLightShare() - Settings()->GetAftermathLightShare()) <= 0.02f && C->LockPanel->IsFullyOpen() && C->EntryDoor->IsOpen(),
 					FString::Printf(TEXT("%s: the glow at nothing (%.3f), the rings still (%.3f deg/s), every monitor black (%d lit), the lights at %.3f (AftermathLightShare %.2f), the lock's panel and door open (%d, %d)"),
 						*L, B->GetGlowLevel(), B->GetRingSpeed(), M->GetLitShownCount(), C->GetLightShare(), Settings()->GetAftermathLightShare(), C->LockPanel->IsFullyOpen() ? 1 : 0, C->EntryDoor->IsOpen() ? 1 : 0));
-				Check(Aud()->GetHumVolume() < 0.01f, FString::Printf(TEXT("%s: the hum sinking to nothing (volume %.4f)"), *L, Aud()->GetHumVolume()));
+				Check(Aud()->GetHumVolume() < 0.001f, FString::Printf(TEXT("%s: the hum at silence (volume %.4f)"), *L, Aud()->GetHumVolume()));
 			}
+			GRun.HoldGlow = B->GetGlowLevel();
+			GRun.HoldLights = C->GetLightShare();
+			GRun.HoldHum = Aud()->GetHumVolume();
+			GRun.HoldRings = B->GetRingSpeed();
+			GRun.HoldGauge = M->GetScreenLevel();
+			GRun.HoldLit = M->GetLitShownCount();
 			StandOn(FVector(0.f, 1100.f, 0.f), 300.f);
 			LookAt(FVector(0.f, 0.f, 700.f));
-			RequestShot(Ending == TEXT("Inject") ? TEXT("13_Aftermath_Inject_End") : TEXT("14_Aftermath_Open_End"));
+			return 0.3f;
+		}));
+		AddShotWait(S, Ending == TEXT("Inject") ? TEXT("13_Aftermath_Inject_End") : TEXT("14_Aftermath_Open_End"));
+		// The hold: the hall as the aftermath left it, nothing answering, until its last frames.
+		S.Add(WaitFor(L + TEXT(": the hold near its end"), []()
+		{
+			const AEpilogueChamber* C = Chamber();
+			return C->GetChamberState() != EEpilogueChamberState::Hold || RunNow() - C->GetHoldStartRunSeconds() >= Settings()->GetAftermathHoldSeconds() - 0.25f;
+		}, 40.f, [L]()
+		{
+			const AEpilogueChamber* C = Chamber();
+			const AChamberBattery* B = Bat();
+			const APrologueMonitorRoom* M = Mon();
+			const bool bSame = FMath::IsNearlyEqual(B->GetGlowLevel(), GRun.HoldGlow, 1.e-4f) && FMath::IsNearlyEqual(C->GetLightShare(), GRun.HoldLights, 1.e-4f)
+				&& FMath::IsNearlyEqual(Aud()->GetHumVolume(), GRun.HoldHum, 0.005f) && FMath::IsNearlyEqual(B->GetRingSpeed(), GRun.HoldRings, 1.e-4f)
+				&& FMath::IsNearlyEqual(M->GetScreenLevel(), GRun.HoldGauge, 1.e-4f) && M->GetLitShownCount() == GRun.HoldLit;
+			Check(C->GetChamberState() == EEpilogueChamberState::Hold && C->GetEndingRunSeconds() < 0.f && TopScene() == nullptr && GRun.AftermathPrompts == 0 && bSame,
+				FString::Printf(TEXT("%s: through the hold the hall stays as the aftermath left it (glow %.3f, lights %.3f, hum %.3f, rings %.3f deg/s, gauges %.3f, %d monitors lit) and nothing answers (%d prompt frames, no scene)"),
+					*L, B->GetGlowLevel(), C->GetLightShare(), Aud()->GetHumVolume(), B->GetRingSpeed(), M->GetScreenLevel(), M->GetLitShownCount(), GRun.AftermathPrompts));
 			return 0.f;
 		}));
+		S.Add(Do(L + TEXT(": the hold's shot"), [Ending]() { RequestShot(Ending == TEXT("Inject") ? TEXT("15_Hold_Inject_End") : TEXT("16_Hold_Open_End")); return 0.f; }));
 		S.Add(WaitFor(L + TEXT(": the ending's travel"), []() { return Chamber() && Chamber()->GetEndingRunSeconds() >= 0.f; }, 40.f, [L, Ending]()
 		{
 			const AEpilogueChamber* C = Chamber();
 			const float Took = C->GetEndingRunSeconds() - C->GetChosenRunSeconds();
-			const float Want = Settings()->GetChoiceAftermathSeconds();
-			// The aftermath ends at the first frame past its length, and the ending is asked the frame after: two frames at most.
+			const float Held = C->GetEndingRunSeconds() - C->GetHoldStartRunSeconds();
+			const float Want = Settings()->GetChoiceAftermathSeconds() + Settings()->GetAftermathHoldSeconds();
+			// The hold ends at the first frame past its length, and the ending is asked the frame after: two frames at most.
 			const float Slack = 2.f * GRun.AftermathLongestFrame + 0.02f;
-			Check(Took >= Want - 0.02f && Took <= Want + Slack,
-				FString::Printf(TEXT("%s: the ending asked %.3f s of the run's clock after the choice (ChoiceAftermathSeconds %.2f; within two frames, its longest %.3f s)"), *L, Took, Want,
-					GRun.AftermathLongestFrame));
+			Check(Took >= Want - 0.02f && Took <= Want + Slack && Held >= Settings()->GetAftermathHoldSeconds() - 0.02f - GRun.AftermathLongestFrame,
+				FString::Printf(TEXT("%s: the ending asked %.3f s of the run's clock after the choice and %.3f s after the hold began (ChoiceAftermathSeconds %.2f + AftermathHoldSeconds %.2f; within two frames, its longest %.3f s)"),
+					*L, Took, Held, Settings()->GetChoiceAftermathSeconds(), Settings()->GetAftermathHoldSeconds(), GRun.AftermathLongestFrame));
 			GRun.AftermathLongestFrame = 0.f;
 			GRun.AftermathLastRun = -1.0;
 			if (Ending == TEXT("Open"))
@@ -2161,8 +2430,17 @@ namespace ChamberDebug
 		FVector Look = FVector::ZeroVector;
 		FVector Step = FVector::ZeroVector;
 		int32 Width = 0;
+		// Brief 48: the first frame (its drawn shot, the spines alone, its camera), where the counted pixels are placed.
+		int32 Height = 0;
+		TArray<FColor> FirstDrawn;
+		TArray<FColor> FirstAlone;
+		FVector CamLocation = FVector::ZeroVector;
+		FRotator CamRotation = FRotator::ZeroRotator;
+		float CamFov = 90.f;
 	};
 	static FColumnFlicker GFlick;
+	/** tls.Chamber.Flicker's run tag (an argument other than Quit), in its masks' and shots' names. */
+	static FString GFlickTag;
 
 	static void ShowSpines(bool bShow)
 	{
@@ -2187,8 +2465,300 @@ namespace ChamberDebug
 		if (ACharacter* C = Cast<ACharacter>(P))
 		{
 			C->GetCharacterMovement()->StopMovementImmediately();
+			// Brief 48: held where it is put (the pawn stands 2 cm above the floor; falling onto it took a share of a frame
+			// that changed from run to run, and moved the camera with it).
+			C->GetCharacterMovement()->DisableMovement();
 		}
 		PC()->SetControlRotation((GFlick.Look + GFlick.Step * K - P->GetPawnViewLocation()).Rotation());
+	}
+
+	// Brief 48: where the flicker's pixels are. A ray through a pixel of the first frame's view, cast against the triangles
+	// (LOD 0) of the spines and of every other piece the measure saw: the spine it meets and the first other surface.
+
+	struct FRayTarget
+	{
+		TWeakObjectPtr<UStaticMeshComponent> Component;
+		FTransform Transform;
+		FBox Box;
+		bool bSpine = false;
+	};
+
+	struct FRayHit
+	{
+		int32 Target = INDEX_NONE;
+		double Distance = 0.0;
+	};
+
+	static TArray<FRayTarget> GRayTargets;
+	static TMap<const UStaticMesh*, TPair<TArray<FVector>, TArray<uint32>>> GRayMeshes;
+	static TMap<int32, TArray<FVector>> GRayWorldTris;
+
+	static void BuildRayTargets()
+	{
+		GRayTargets.Reset();
+		GRayWorldTris.Reset();
+		auto Add = [](UStaticMeshComponent* C, bool bSpine)
+		{
+			if (!C || !C->GetStaticMesh() || !C->IsVisible())
+			{
+				return;
+			}
+			const FBox Local = C->GetStaticMesh()->GetBoundingBox();
+			if (const UInstancedStaticMeshComponent* Ism = Cast<UInstancedStaticMeshComponent>(C))
+			{
+				for (int32 I = 0; I < Ism->GetInstanceCount(); ++I)
+				{
+					FRayTarget& T = GRayTargets.AddDefaulted_GetRef();
+					T.Component = C;
+					Ism->GetInstanceTransform(I, T.Transform, true);
+					T.Box = Local.TransformBy(T.Transform);
+					T.bSpine = bSpine;
+				}
+				return;
+			}
+			FRayTarget& T = GRayTargets.AddDefaulted_GetRef();
+			T.Component = C;
+			T.Transform = C->GetComponentTransform();
+			T.Box = Local.TransformBy(T.Transform);
+			T.bSpine = bSpine;
+		};
+		for (const TWeakObjectPtr<UStaticMeshComponent>& C : GFlick.Spines) { Add(C.Get(), true); }
+		for (const TWeakObjectPtr<UStaticMeshComponent>& C : GFlick.Others) { Add(C.Get(), false); }
+	}
+
+	static const TArray<FVector>& RayWorldTris(int32 Index)
+	{
+		if (const TArray<FVector>* Found = GRayWorldTris.Find(Index))
+		{
+			return *Found;
+		}
+		TArray<FVector>& Out = GRayWorldTris.Add(Index);
+		const FRayTarget& T = GRayTargets[Index];
+		const UStaticMeshComponent* C = T.Component.Get();
+		const UStaticMesh* Mesh = C ? C->GetStaticMesh() : nullptr;
+		if (!Mesh)
+		{
+			return Out;
+		}
+		TPair<TArray<FVector>, TArray<uint32>>* Cached = GRayMeshes.Find(Mesh);
+		if (!Cached)
+		{
+			Cached = &GRayMeshes.Add(Mesh);
+			FEntityFigureShape::ReadMeshTriangles(Mesh, Cached->Key, Cached->Value);
+		}
+		Out.Reserve(Cached->Value.Num());
+		for (const uint32 V : Cached->Value)
+		{
+			Out.Add(T.Transform.TransformPosition(Cached->Key[V]));
+		}
+		return Out;
+	}
+
+	/** The nearest spine (bSpine) or other piece the ray meets (two-sided triangles), or none. */
+	static FRayHit CastRay(const FVector& O, const FVector& D, bool bSpine)
+	{
+		FRayHit Best;
+		Best.Distance = 1.0e12;
+		for (int32 K = 0; K < GRayTargets.Num(); ++K)
+		{
+			const FRayTarget& T = GRayTargets[K];
+			if (T.bSpine != bSpine || !FMath::LineBoxIntersection(T.Box, O, O + D * 1.0e5, D * 1.0e5))
+			{
+				continue;
+			}
+			const TArray<FVector>& Tris = RayWorldTris(K);
+			for (int32 I = 0; I + 2 < Tris.Num(); I += 3)
+			{
+				const FVector E1 = Tris[I + 1] - Tris[I];
+				const FVector E2 = Tris[I + 2] - Tris[I];
+				const FVector P = FVector::CrossProduct(D, E2);
+				const double Det = FVector::DotProduct(E1, P);
+				if (FMath::Abs(Det) < 1.e-9)
+				{
+					continue;
+				}
+				const double Inv = 1.0 / Det;
+				const FVector S = O - Tris[I];
+				const double U = FVector::DotProduct(S, P) * Inv;
+				if (U < 0.0 || U > 1.0)
+				{
+					continue;
+				}
+				const FVector Q = FVector::CrossProduct(S, E1);
+				const double V = FVector::DotProduct(D, Q) * Inv;
+				if (V < 0.0 || U + V > 1.0)
+				{
+					continue;
+				}
+				const double Dist = FVector::DotProduct(E2, Q) * Inv;
+				if (Dist > 1.0 && Dist < Best.Distance)
+				{
+					Best.Distance = Dist;
+					Best.Target = K;
+				}
+			}
+		}
+		return Best;
+	}
+
+	static FString DescribeTarget(int32 Index)
+	{
+		if (!GRayTargets.IsValidIndex(Index))
+		{
+			return TEXT("nothing");
+		}
+		const UStaticMeshComponent* C = GRayTargets[Index].Component.Get();
+		return FString::Printf(TEXT("%s (%s)"), *GetNameSafe(C ? C->GetStaticMesh() : nullptr), C ? *GetNameSafe(C->GetOwner()) : TEXT("-"));
+	}
+
+	/** The world ray of pixel (X, Y) of the first frame's shot (its camera's place, turn and horizontal angle of view). */
+	static FVector FlickRay(int32 X, int32 Y)
+	{
+		const FRotationMatrix M(GFlick.CamRotation);
+		const double Tan = FMath::Tan(FMath::DegreesToRadians(0.5 * GFlick.CamFov));
+		const double U = (2.0 * (X + 0.5) / GFlick.Width - 1.0) * Tan;
+		const double V = (1.0 - 2.0 * (Y + 0.5) / GFlick.Height) * Tan * GFlick.Height / GFlick.Width;
+		return (M.GetUnitAxis(EAxis::X) + M.GetUnitAxis(EAxis::Y) * U + M.GetUnitAxis(EAxis::Z) * V).GetSafeNormal();
+	}
+
+	static void SaveFlickMask(const FString& Name, const TArray<FColor>& Mask, int32 Width, int32 Height)
+	{
+		TArray64<uint8> Png;
+		FImageUtils::PNGCompressImageArray(Width, Height, TArrayView64<const FColor>(Mask.GetData(), Mask.Num()), Png);
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief48"), Name + TEXT(".png")));
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+		FFileHelper::SaveArrayToFile(Png, *Path);
+		Note(FString::Printf(TEXT("flicker: mask %s saved (the first frame dimmed; red: a pixel counted, with a neighbour that alternates too; yellow: an isolated one, left out): %s"), *Name, *Path));
+	}
+
+	/**
+	 * For each pixel the measure counts (and each isolated one): where it is on the first frame's shot (a mask), what it
+	 * alternates between (the spine its ray meets and the first other surface), and whether it lies within 2 pixels of the
+	 * spines' silhouette (a pixel the spines alone do not cover) or of the other surface's (a neighbour's ray meets another
+	 * piece first, or none).
+	 */
+	static void ExplainFlicker(const FString& Label, const TFunction<bool(int32)>& Flickers, const TFunction<bool(int32)>& Counted)
+	{
+		const int32 W0 = GFlick.Width;
+		const int32 H0 = GFlick.Height;
+		if (W0 <= 0 || GFlick.FirstDrawn.Num() != W0 * H0)
+		{
+			Note(FString::Printf(TEXT("flicker %s: no first frame to place the pixels on"), *Label));
+			return;
+		}
+		BuildRayTargets();
+		TArray<FColor> Mask;
+		Mask.SetNumUninitialized(W0 * H0);
+		for (int32 I = 0; I < Mask.Num(); ++I)
+		{
+			const FColor& C = GFlick.FirstDrawn[I];
+			Mask[I] = FColor(C.R * 2 / 5, C.G * 2 / 5, C.B * 2 / 5, 255);
+		}
+		TMap<int32, int32> OtherAt;
+		auto Other = [&OtherAt](int32 X, int32 Y)
+		{
+			const int32 Key = Y * GFlick.Width + X;
+			if (const int32* Found = OtherAt.Find(Key))
+			{
+				return *Found;
+			}
+			const int32 Hit = CastRay(GFlick.CamLocation, FlickRay(X, Y), false).Target;
+			OtherAt.Add(Key, Hit);
+			return Hit;
+		};
+		TMap<FString, int32> ByPair;
+		int32 NearSpine = 0, NearOther = 0, NearBoth = 0, NearNeither = 0, Lines = 0;
+		for (int32 I = 0; I < W0 * H0; ++I)
+		{
+			if (!Flickers(I))
+			{
+				continue;
+			}
+			const int32 X = I % W0;
+			const int32 Y = I / W0;
+			const bool bCounted = Counted(I);
+			Mask[I] = bCounted ? FColor(255, 0, 0) : FColor(255, 220, 0);
+			const FVector Ray = FlickRay(X, Y);
+			const FRayHit Spine = CastRay(GFlick.CamLocation, Ray, true);
+			const int32 Behind = Other(X, Y);
+			bool bSpineEdge = false, bOtherEdge = false;
+			for (int32 DY = -2; DY <= 2; ++DY)
+			{
+				for (int32 DX = -2; DX <= 2; ++DX)
+				{
+					const int32 NX = X + DX, NY = Y + DY;
+					if (NX < 0 || NY < 0 || NX >= W0 || NY >= H0 || (DX == 0 && DY == 0))
+					{
+						continue;
+					}
+					const FColor& A = GFlick.FirstAlone[NY * W0 + NX];
+					bSpineEdge |= FMath::Max3(A.R, A.G, A.B) <= 10;
+					if (!bOtherEdge)
+					{
+						const int32 N = Other(NX, NY);
+						bOtherEdge = N != Behind && !(GRayTargets.IsValidIndex(N) && GRayTargets.IsValidIndex(Behind)
+							&& GRayTargets[N].Component == GRayTargets[Behind].Component);
+					}
+				}
+			}
+			(bSpineEdge && bOtherEdge ? NearBoth : bSpineEdge ? NearSpine : bOtherEdge ? NearOther : NearNeither) += bCounted ? 1 : 0;
+			const FString Pair = FString::Printf(TEXT("%s / %s"), *DescribeTarget(Spine.Target), *DescribeTarget(Behind));
+			if (bCounted)
+			{
+				ByPair.FindOrAdd(Pair) += 1;
+			}
+			++Lines;
+			Note(FString::Printf(TEXT("flicker %s PIXEL (%d, %d)%s: alternates between the spine %s at %.0f cm and %s at %.0f cm; within 2 px of the spines' silhouette: %s, of the other's: %s"),
+				*Label, X, Y, bCounted ? TEXT("") : TEXT(" (isolated, left out)"), *DescribeTarget(Spine.Target), Spine.Target != INDEX_NONE ? Spine.Distance : 0.0,
+				*DescribeTarget(Behind), GRayTargets.IsValidIndex(Behind) ? CastRay(GFlick.CamLocation, Ray, false).Distance : 0.0, bSpineEdge ? TEXT("yes") : TEXT("no"),
+				bOtherEdge ? TEXT("yes") : TEXT("no")));
+		}
+		for (const TPair<FString, int32>& P : ByPair)
+		{
+			Note(FString::Printf(TEXT("flicker %s: %d counted pixels alternate between %s"), *Label, P.Value, *P.Key));
+		}
+		Note(FString::Printf(TEXT("flicker %s: of the counted pixels, %d lie within 2 px of both silhouettes, %d of the spines' only, %d of the other surface's only, %d of neither (%d pixel lines)"),
+			*Label, NearBoth, NearSpine, NearOther, NearNeither, Lines));
+		SaveFlickMask(FString::Printf(TEXT("Flicker_%s_Mask%s"), *Label, GFlickTag.IsEmpty() ? TEXT("") : *(TEXT("_") + GFlickTag)), Mask, W0, H0);
+		GRayWorldTris.Reset();
+	}
+
+	/**
+	 * Brief 48: the battery held at one state, the same in every run: each ring at its place when play began (its turn 0), the
+	 * pulses at their phase 0. Before, the measure held it where the chamber's lines happened to end.
+	 */
+	static void HoldBatteryAtStart(AChamberBattery* B)
+	{
+		if (!B)
+		{
+			return;
+		}
+		// Each ring's place when play began, worked out once in a session (while the battery has turned it by its turn): a
+		// later run in the same session, the battery's tick still held, finds the ring already there.
+		static TMap<TWeakObjectPtr<UStaticMeshComponent>, FQuat> StartPlaces;
+		const TArray<TObjectPtr<UStaticMeshComponent>>& Rings = B->GetRings();
+		FString Turns;
+		for (int32 I = 0; I < Rings.Num(); ++I)
+		{
+			UStaticMeshComponent* Ring = Rings[I];
+			if (Ring && Ring->Mobility == EComponentMobility::Movable)
+			{
+				Turns += FString::Printf(TEXT("%s%.1f"), Turns.IsEmpty() ? TEXT("") : TEXT(", "), B->GetRingTurn(I));
+				const FQuat* Start = StartPlaces.Find(Ring);
+				const FQuat Place = Start ? *Start : FQuat(FVector::UpVector, FMath::DegreesToRadians(-B->GetRingTurn(I))) * Ring->GetComponentQuat();
+				StartPlaces.Add(Ring, Place);
+				Ring->SetWorldRotation(Place);
+			}
+		}
+		for (const bool bSpines : { false, true })
+		{
+			if (UMaterialInstanceDynamic* M = B->GetGlowMaterial(bSpines))
+			{
+				M->SetScalarParameterValue(TEXT("Phase"), 0.f);
+			}
+		}
+		Note(FString::Printf(TEXT("flicker: the battery held at its rings' places when play began and its pulses' phase 0 (it stood at pulse phase %.3f m and ring turns %s degrees)"),
+			B->GetPulsePhase(), *Turns));
 	}
 
 	/**
@@ -2239,7 +2809,7 @@ namespace ChamberDebug
 			S.Add(Do(Label + TEXT(": hidden"), [K]() { PlaceFlickerEye(K); ShowSpines(false); return 0.1f; }));
 			AddShotWait(S, FString(), []() { GFlick.Hidden = GRun.ShotPixels; ShowSpines(true); ShowOtherPieces(false); return 0.1f; });
 			AddShotWait(S, FString(), []() { GFlick.Alone = GRun.ShotPixels; ShowOtherPieces(true); return 0.1f; });
-			AddShotWait(S, K == 0 ? FString::Printf(TEXT("Flicker_%s"), *Label) : FString(), [K]()
+			AddShotWait(S, K == 0 ? FString::Printf(TEXT("Flicker_%s%s"), *Label, GFlickTag.IsEmpty() ? TEXT("") : *(TEXT("_") + GFlickTag)) : FString(), [K]()
 			{
 				const TArray<FColor>& Drawn = GRun.ShotPixels;
 				if (GFlick.Hidden.Num() != Drawn.Num() || GFlick.Alone.Num() != Drawn.Num())
@@ -2249,6 +2819,15 @@ namespace ChamberDebug
 				if (K == 0)
 				{
 					GFlick.Width = GRun.ShotW;
+					GFlick.Height = GRun.ShotH;
+					GFlick.FirstDrawn = Drawn;
+					GFlick.FirstAlone = GFlick.Alone;
+					if (const APlayerCameraManager* Cam = PC() ? PC()->PlayerCameraManager.Get() : nullptr)
+					{
+						GFlick.CamLocation = Cam->GetCameraLocation();
+						GFlick.CamRotation = Cam->GetCameraRotation();
+						GFlick.CamFov = Cam->GetFOVAngle();
+					}
 					GFlick.Last.Init(-1, Drawn.Num());
 					GFlick.BeforeLast.Init(-1, Drawn.Num());
 					GFlick.Changes.Init(0, Drawn.Num());
@@ -2317,6 +2896,31 @@ namespace ChamberDebug
 			}
 			Check(Flicker == 0, FString::Printf(TEXT("flicker %s: %d pixels alternate between the spines and another surface on 30 frames, the camera moving 1 cm a frame (%d isolated ones left out; %d pixels the spines cover, %d showing the spines)"),
 				*Label, Flicker, Isolated, Covered, Spine));
+			// Brief 48: where they are, and between what.
+			auto Counted = [Flickers, W0](int32 I)
+			{
+				if (!Flickers(I))
+				{
+					return false;
+				}
+				const int32 X = W0 > 0 ? I % W0 : 0;
+				for (int32 DY = -1; DY <= 1; ++DY)
+				{
+					for (int32 DX = -1; DX <= 1; ++DX)
+					{
+						if ((DX != 0 || DY != 0) && X + DX >= 0 && X + DX < W0 && Flickers(I + DY * W0 + DX))
+						{
+							return true;
+						}
+					}
+				}
+				return false;
+			};
+			ExplainFlicker(Label, Flickers, Counted);
+			if (ACharacter* C = Cast<ACharacter>(Pawn()))
+			{
+				C->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+			}
 			return 0.2f;
 		}));
 	}
@@ -2326,8 +2930,9 @@ namespace ChamberDebug
 		TArray<FStep> S;
 		S.Add(WaitFor(TEXT("flicker: in the hall, the lines said"), []() { return Offering(); }, 120.f, []()
 		{
-			// What moves by itself would change pixels between a frame's three shots: held still for the measure.
-			if (AChamberBattery* B = Bat()) { B->SetActorTickEnabled(false); }
+			// What moves by itself would change pixels between a frame's three shots: held still for the measure, and (Brief 48)
+			// held at one state, the same in every run.
+			if (AChamberBattery* B = Bat()) { B->SetActorTickEnabled(false); HoldBatteryAtStart(B); }
 			if (APrologueMonitorRoom* M = Mon()) { M->SetActorTickEnabled(false); }
 			return 0.5f;
 		}));
@@ -2403,13 +3008,23 @@ namespace ChamberDebug
 		}
 		GRun = FRun();
 		GRun.bNoSaveTouch = true;
+		GRun.ShotFolder = TEXT("Brief48");
 		GRun.bQuitAtEnd = Args.Contains(TEXT("Quit")) || Args.Contains(TEXT("quit"));
+		GFlickTag.Reset();
+		for (const FString& Arg : Args)
+		{
+			if (!Arg.Equals(TEXT("Quit"), ESearchCase::IgnoreCase))
+			{
+				GFlickTag = Arg;
+			}
+		}
 		GRun.bSavedReturn = Settings()->bReturnHome;
 		GRun.bSavedMaps = Settings()->bPrologueMaps;
 		GRun.bSavedChamber = Settings()->bChoiceChamber;
 		GRun.SavedHold = Settings()->ChoiceHoldSeconds;
 		GRun.SavedReach = Settings()->ChoiceTerminalReachCm;
 		GRun.SavedAftermath = Settings()->ChoiceAftermathSeconds;
+		GRun.SavedAftermathHold = Settings()->AftermathHoldSeconds;
 		GRun.SavedHum = Settings()->Audio.ChamberHum;
 		if (IConsoleVariable* Synthetic = IConsoleManager::Get().FindConsoleVariable(TEXT("Slate.EnableSyntheticCursorMoves")))
 		{
@@ -2909,7 +3524,12 @@ namespace ChamberDebug
 
 		// --- Criterion 6: Open held through with the confirm key, at a hold set for the session ---
 		AddToChamber(S, TEXT("open"));
-		S.Add(Do(TEXT("open: the aftermath set to 2 s for the session"), []() { GetMutableDefault<UTheLastShiftSettings>()->ChoiceAftermathSeconds = 2.f; return 0.f; }));
+		S.Add(Do(TEXT("open: the aftermath set to 2 s and the hold to 1.5 s for the session"), []()
+		{
+			GetMutableDefault<UTheLastShiftSettings>()->ChoiceAftermathSeconds = 2.f;
+			GetMutableDefault<UTheLastShiftSettings>()->AftermathHoldSeconds = 1.5f;
+			return 0.f;
+		}));
 		AddOpenDialog(S, TEXT("open"));
 		S.Add(Do(TEXT("open: hold the last button with the confirm key"), []()
 		{
@@ -3012,6 +3632,7 @@ namespace ChamberDebug
 				R->Destroy();
 			}
 			GetMutableDefault<UTheLastShiftSettings>()->ChoiceAftermathSeconds = GRun.SavedAftermath;
+			GetMutableDefault<UTheLastShiftSettings>()->AftermathHoldSeconds = GRun.SavedAftermathHold;
 			return 0.2f;
 		}));
 		S.Add(Do(TEXT("one part less: back to the main menu"), []()
@@ -3191,6 +3812,7 @@ namespace ChamberDebug
 		GRun.SavedHold = Settings()->ChoiceHoldSeconds;
 		GRun.SavedReach = Settings()->ChoiceTerminalReachCm;
 		GRun.SavedAftermath = Settings()->ChoiceAftermathSeconds;
+		GRun.SavedAftermathHold = Settings()->AftermathHoldSeconds;
 		GRun.SavedHum = Settings()->Audio.ChamberHum;
 		GetMutableDefault<UTheLastShiftSettings>()->bReturnHome = true;
 		GetMutableDefault<UTheLastShiftSettings>()->bPrologueMaps = true;
@@ -3252,7 +3874,7 @@ namespace ChamberDebug
 
 	static FAutoConsoleCommandWithWorldAndArgs GChamberFlickerCmd(
 		TEXT("tls.Chamber.Flicker"),
-		TEXT("tls.Chamber.Flicker [Quit]: (Epilogue_Chamber, PIE) sorts the column's face pairs within 1 cm of one plane (facing the same way and overlapping; facing each other or back to back), tries the spines' width from x0.9 to x1.1, and measures the pixels that alternate between the spines and another surface from the gallery, the walkway's foot and the terminal, tls.SeamCheck's way (30 frames, 1 cm a frame; a ProfileGPU from the gallery)."),
+		TEXT("tls.Chamber.Flicker [Quit] [Tag]: (Epilogue_Chamber, PIE) sorts the column's face pairs within 1 cm of one plane (facing the same way and overlapping; facing each other or back to back), tries the spines' width from x0.9 to x1.1, and measures the pixels that alternate between the spines and another surface from the gallery, the walkway's foot and the terminal, tls.SeamCheck's way (30 frames, 1 cm a frame; a ProfileGPU from the gallery), the battery held at its rings' first places and its pulses' phase 0; Brief 48: for each view a mask of the pixels on the first frame and a PIXEL line for each (the spine and the other surface it alternates between, near either silhouette or not). Tag names the run in the masks' and shots' names. Shots and masks to Saved/Screenshots/Brief48."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunFlicker));
 
 	static FAutoConsoleCommandWithWorldAndArgs GChamberBatteryCmd(
