@@ -414,6 +414,8 @@ void ATestLidarCharacter::OnToggleFlashlight()
 		return;
 	}
 	Flashlight->ToggleVisibility();
+	// Brief 63: the player's own switch, announced (the game's own changes of the flashlight announce nothing).
+	OnFlashlightSwitched.Broadcast(Flashlight->IsVisible());
 }
 
 void ATestLidarCharacter::OnToggleTimeStop()

@@ -87,7 +87,8 @@ struct THELASTSHIFT_API FGameSoundRequest
  *   APrologueHatch: one looping sound asked for once at the motion's start, faded in over MotionFadeInSeconds, never asked
  *   for again while the motion lasts, faded out over MotionFadeOutSeconds at OnMotionEnded or when the motion reverses),
  *   APowerTerminal::OnAnyActivated and ALogTerminal::OnRead (Terminal).
- * - The suit's: AResidue::OnCollected (Energy), UTextChannelComponent::OnTypingStarted (Line), the text scenes' lines
+ * - The suit's: AResidue::OnCollected (Energy), ATestLidarCharacter::OnFlashlightSwitched (Brief 63: FlashlightOn or
+ *   FlashlightOff, once each time the player's own key switches it; nothing when the game does), UTextChannelComponent::OnTypingStarted (Line), the text scenes' lines
  *   (Line) and their first change from the paradise's white to black (Interruption, once in a scene). Brief 35: the
  *   interruption's noise lasts as long as the static at that cut: it starts with it at its volume, is held (Brief 45: one
  *   sound made to loop, played once and never again) for the static's StaticSeconds and fades out with the static's own fade over StaticFadeSeconds (its volume
@@ -306,6 +307,10 @@ private:
 
 	UFUNCTION()
 	void HandleResidueCollected();
+
+	/** Brief 63: the player's own key switched the flashlight: FlashlightOn or FlashlightOff, once. */
+	UFUNCTION()
+	void HandleFlashlightSwitched(bool bOn);
 
 	UFUNCTION()
 	void HandleTypingStarted(FName RowName, ETextVoice Voice, bool bRestart);

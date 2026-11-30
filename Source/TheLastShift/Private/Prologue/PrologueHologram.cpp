@@ -131,7 +131,7 @@ void APrologueHologram::BeginPlay()
 	TurnDegrees = 0.f;
 	RouteProgress = -1.f;
 	RouteOverride = -1.f;
-	BriefingProgress = 0.f;
+	ClockShare = 0.f;
 	bShownWhileStoppedForTest = false;
 	Rebuild();
 	TimeState = GetWorld() ? GetWorld()->GetSubsystem<UTimeStateSubsystem>() : nullptr;
@@ -149,15 +149,15 @@ void APrologueHologram::BeginPlay()
 	}
 	if (Briefing)
 	{
-		// The terminal updates the briefing's share in its tick: read it in the same frame, after it.
+		// The terminal records the route's start in its tick: read it in the same frame, after it.
 		AddTickPrerequisiteActor(Briefing);
 	}
 	ApplyVisibility();
 	UpdateMotion(TimeState ? TimeState->GetRunSeconds() : 0.0);
 	const FHologramTuning Tuning = UTheLastShiftSettings::Get()->GetHologramTuning();
-	UE_LOG(LogTheLastShift, Log, TEXT("%s: %d points, %.0f cm across, colour %s (ScanColors.Scan), one turn in %.1f s, drift %.1f cm over %.1f s; route %d nodes in %s (ScanColors.Entity), drawn by %s; %d beams from %s (spread %.1f deg, %.2f of the %.1f deg that hold the hologram, length %.3f of %.0f cm to the far side, level %.3f at the tip, fade power %.1f); hidden in scene captures, no collision."),
+	UE_LOG(LogTheLastShift, Log, TEXT("%s: %d points, %.0f cm across, colour %s (ScanColors.Scan), one turn in %.1f s, drift %.1f cm over %.1f s; route %d nodes in %s (ScanColors.Entity), drawn from %s's first home AI row over %.1f s; %d beams from %s (spread %.1f deg, %.2f of the %.1f deg that hold the hologram, length %.3f of %.0f cm to the far side, level %.3f at the tip, fade power %.1f); hidden in scene captures, no collision."),
 		*GetName(), GetPointCount(), Tuning.Size, *PointColor.ToString(), Tuning.TurnSeconds, Tuning.DriftDistance, Tuning.DriftSeconds,
-		RouteNodes.Num(), *RouteColor.ToString(), *GetNameSafe(Briefing), GetBeamCount(), *GetNameSafe(Base),
+		RouteNodes.Num(), *RouteColor.ToString(), *GetNameSafe(Briefing), Tuning.RouteDrawSeconds, GetBeamCount(), *GetNameSafe(Base),
 		BeamSpreads.Num() ? BeamSpreads[0] : 0.f, Tuning.BeamSpreadShare, BeamHolding.Num() ? BeamHolding[0] : 0.f, Tuning.BeamLength, BeamFars.Num() ? BeamFars[0] : 0.f,
 		Tuning.BeamLevel, Tuning.BeamFadePower);
 }
@@ -282,7 +282,7 @@ void APrologueHologram::BuildRoute()
 	Route->AddInstances(Hidden, false, false, false);
 	RouteNodesShown = 0;
 	RouteProgress = -1.f;
-	UpdateRoute(RouteOverride >= 0.f ? RouteOverride : BriefingProgress);
+	UpdateRoute(RouteOverride >= 0.f ? RouteOverride : ClockShare);
 }
 
 void APrologueHologram::BuildBeams()
@@ -384,14 +384,15 @@ void APrologueHologram::BuildBeams()
 void APrologueHologram::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	BriefingProgress = ReadBriefingProgress();
+	// Brief 63: the route's own clock; it never goes back.
+	ClockShare = FMath::Max(ClockShare, ReadClockShare());
 	if (Points->IsVisible() && !bMotionFrozenForTest)
 	{
 		UpdateMotion(TimeState ? TimeState->GetRunSeconds() : GetWorld()->GetTimeSeconds());
 	}
 	else
 	{
-		UpdateRoute(RouteOverride >= 0.f ? RouteOverride : BriefingProgress);
+		UpdateRoute(RouteOverride >= 0.f ? RouteOverride : ClockShare);
 	}
 }
 
@@ -425,7 +426,7 @@ void APrologueHologram::UpdateMotion(double Seconds)
 		Beams->SetCustomDataValue(I, 0, BeamLevels[I], I == BeamLevels.Num() - 1);
 	}
 
-	UpdateRoute(RouteOverride >= 0.f ? RouteOverride : BriefingProgress);
+	UpdateRoute(RouteOverride >= 0.f ? RouteOverride : ClockShare);
 }
 
 void APrologueHologram::UpdateRoute(float Progress01)
@@ -477,10 +478,32 @@ void APrologueHologram::UpdateRoute(float Progress01)
 	Route->BatchUpdateInstancesTransforms(0, Transforms, false, true, false);
 }
 
-float APrologueHologram::ReadBriefingProgress() const
+float APrologueHologram::GetRouteClockSeconds() const
+{
+	const double Start = Briefing ? static_cast<double>(Briefing->GetRouteStartRunSeconds()) : -1.0;
+	if (Start < 0.0)
+	{
+		return -1.f;
+	}
+	const double Now = TimeState ? TimeState->GetRunSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+	return static_cast<float>(FMath::Max(0.0, Now - Start));
+}
+
+float APrologueHologram::ReadClockShare() const
 {
 	// With no briefing terminal in the world, nothing draws the route: it is shown whole.
-	return Briefing ? Briefing->GetBriefingProgress01() : 1.f;
+	if (!Briefing)
+	{
+		return 1.f;
+	}
+	// Brief 63: nothing before the home AI's first row of the briefing starts to be typed; then linearly over
+	// RouteDrawSeconds of the run's clock (the turn's), reading nothing of the typing.
+	const float Clock = GetRouteClockSeconds();
+	if (Clock < 0.f)
+	{
+		return 0.f;
+	}
+	return FMath::Clamp(Clock / UTheLastShiftSettings::Get()->GetHologramTuning().RouteDrawSeconds, 0.f, 1.f);
 }
 
 void APrologueHologram::SetEnabled(bool bInEnabled)
@@ -517,7 +540,7 @@ float APrologueHologram::BeamFade(float Share01, float Power)
 void APrologueHologram::SetRouteProgressOverride(float Progress01)
 {
 	RouteOverride = Progress01 >= 0.f ? FMath::Min(Progress01, 1.f) : -1.f;
-	UpdateRoute(RouteOverride >= 0.f ? RouteOverride : BriefingProgress);
+	UpdateRoute(RouteOverride >= 0.f ? RouteOverride : ClockShare);
 }
 
 void APrologueHologram::HandleTimeStateChanged(ETimeState NewState, ETimeState OldState, EStopExitReason Reason)

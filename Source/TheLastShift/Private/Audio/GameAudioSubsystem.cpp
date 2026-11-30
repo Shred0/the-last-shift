@@ -50,6 +50,8 @@ const FGameSoundSlot* FGameAudio::FindEffect(EGameSound Sound) const
 	case EGameSound::ChamberHum: return &ChamberHum;
 	case EGameSound::Step: return &Step;
 	case EGameSound::ParadiseAmbience: return &ParadiseAmbience;
+	case EGameSound::FlashlightOn: return &FlashlightOn;
+	case EGameSound::FlashlightOff: return &FlashlightOff;
 	// Brief 54: the creaks are three sounds with one volume (CreakVolume): no slot of their own.
 	default: return nullptr;
 	}
@@ -439,6 +441,7 @@ void UGameAudioSubsystem::BindActor(AActor* Actor)
 	if (ATestLidarCharacter* Walker = Cast<ATestLidarCharacter>(Actor))
 	{
 		Walker->OnWalked.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleWalked);
+		Walker->OnFlashlightSwitched.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleFlashlightSwitched);
 	}
 	if (ALogTerminal* Log = Cast<ALogTerminal>(Actor))
 	{
@@ -948,6 +951,12 @@ void UGameAudioSubsystem::HandleLogRead(ALogTerminal* Terminal)
 void UGameAudioSubsystem::HandleResidueCollected()
 {
 	PlaySound(EGameSound::Energy, TEXT("residue collected"));
+}
+
+void UGameAudioSubsystem::HandleFlashlightSwitched(bool bOn)
+{
+	// Brief 63: the pawn announces only the player's own key; the switch's sound is the suit's, once.
+	PlaySound(bOn ? EGameSound::FlashlightOn : EGameSound::FlashlightOff, bOn ? TEXT("flashlight on (key)") : TEXT("flashlight off (key)"));
 }
 
 void UGameAudioSubsystem::HandleTypingStarted(FName RowName, ETextVoice Voice, bool bRestart)

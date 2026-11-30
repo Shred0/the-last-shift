@@ -3,7 +3,7 @@
 // The hologram's look (Brief 18). Development builds only.
 //  tls.Hologram.Report: logs the hologram's turn, route (progress, nodes shown, the nodes in world space), beams (start,
 //    end, level, and whether a downward trace onto its base meets the rod's tip), and the drift of a sample of its points.
-//  tls.Hologram.Progress <Share|-1>: draws the route at a share of the briefing (shots), -1 follows the briefing again.
+//  tls.Hologram.Progress <Share|-1>: draws the route at a share (shots), -1 follows its own clock again (Brief 63).
 //  tls.Hologram.ShowStopped <0|1>: shows the hologram while Stopped too (to prove the scan's capture does not see it).
 //  tls.Hologram.HideBeams <0|1>: hides the beams (to measure what they add on a shot).
 //  tls.Hologram.BeamLength <Share|centre>: sets the beams' length for the session (centre: the length that ends at the
@@ -644,7 +644,7 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsHologramReportCommand(
 
 static FAutoConsoleCommandWithWorldAndArgs GTlsHologramProgressCommand(
 	TEXT("tls.Hologram.Progress"),
-	TEXT("tls.Hologram.Progress <Share|-1>: draws the route at a share (0..1) of the briefing; -1 follows the briefing again."),
+	TEXT("tls.Hologram.Progress <Share|-1>: draws the route at a share (0..1); -1 follows its own clock again (from the home AI's first briefing row over Hologram.RouteDrawSeconds)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (APrologueHologram* Holo = HologramDebug::FindHologram(World))

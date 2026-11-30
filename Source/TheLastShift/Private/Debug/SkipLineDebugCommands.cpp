@@ -10,7 +10,8 @@
 // hint's row and the entity's found rows completed and skipped; a twin AI's part; nothing while Stopped, behind the pause
 // menu or once the run is lost; a rebinding) and the hook. Prologue_Home: the hangar's door held while the briefing is said
 // (the blink and the hint, not started over, the hook), then the briefing's rows completed and skipped one by one (the
-// route's share never back, the terminal works within a frame of the last row's completion, nothing twice). It installs
+// route's share never back, the terminal works within a frame of the last row's completion with the route still under
+// whole, Brief 63: the route on its own clock, RouteDrawSeconds 30 s for the session, goes on to whole, nothing twice). It installs
 // the narrative fixture (its own rows) and puts the fixture, the settings, the bindings and the run's state back.
 // Development builds only.
 
@@ -45,6 +46,7 @@
 #include "Misc/App.h"
 #include "Narrative/NarrativeRows.h"
 #include "Prologue/PrologueBriefingTerminal.h"
+#include "Prologue/PrologueHologram.h"
 #include "Prologue/PrologueLineTrigger.h"
 #include "Run/HomeAIComponent.h"
 #include "Run/RunActListWidget.h"
@@ -98,6 +100,8 @@ namespace SkipLineDebug
 		int32 SavedEnergy = -1;
 		int32 SavedTwinParts = -1;
 		bool bSavedFound = false;
+		/** Brief 63: the route's time of the settings, put back at the end (the home part sets its own for the session). */
+		float SavedRouteSeconds = -1.f;
 		TWeakObjectPtr<ATwinAITerminal> Twin;
 		FKey NewKey;
 		/** Prologue_Home: the terminal, where the pawn starts its walks to it and the walk's direction. */
@@ -420,7 +424,10 @@ namespace SkipLineDebug
 		}
 		if (const APrologueBriefingTerminal* T = GRun.Terminal.Get())
 		{
-			const float P = T->GetBriefingProgress01();
+			// Brief 63: the hologram's route, on its own clock.
+			const APrologueHologram* H = nullptr;
+			for (TActorIterator<APrologueHologram> It(W()); It; ++It) { H = *It; break; }
+			const float P = H ? H->GetRouteProgress01() : 0.f;
 			GS.bProgressBack |= P + 1.e-5f < GS.Progress;
 			GS.Progress = FMath::Max(GS.Progress, P);
 			if (T->IsBriefed() && !GS.bBriefed) { GS.BriefedFrame = Frame; }
@@ -664,6 +671,7 @@ namespace SkipLineDebug
 			}
 		}
 		MutableSettings()->StopHintRow = GRun.SavedRow;
+		if (GRun.SavedRouteSeconds > 0.f) { MutableSettings()->Hologram.RouteDrawSeconds = GRun.SavedRouteSeconds; }
 		if (AAreaExit* E = Exit()) { E->bTestHoldTravel = false; E->TestTravelRequests = 0; }
 		if (AEntity* E = GRun.Entity.Get()) { E->AwakenThresholdSeconds = GRun.SavedThreshold; }
 		if (UEnergySubsystem* Energy = World ? UEnergySubsystem::Get(World) : nullptr; Energy && GRun.SavedEnergy >= 0) { Energy->RestoreBankedEnergy(GRun.SavedEnergy); }
@@ -1493,6 +1501,9 @@ namespace SkipLineDebug
 			ResetCase();
 			StandAway();
 			GS.Progress = 0.f;
+			// Brief 63: the route's time for the session, long enough that the rows completed and skipped end before it.
+			GRun.SavedRouteSeconds = UTheLastShiftSettings::Get()->Hologram.RouteDrawSeconds;
+			MutableSettings()->Hologram.RouteDrawSeconds = 30.f;
 			APrologueLineTrigger::Say(W(), PrologueGroups::Hologram);
 			Check(GRun.Terminal->HasBriefingStarted() && !GRun.Terminal->IsBriefed() && Channel()->IsBusy(), TEXT("home: the briefing started, the terminal not yet working, the channel speaks"));
 			return 0.3f;
@@ -1587,8 +1598,9 @@ namespace SkipLineDebug
 				if (bLast)
 				{
 					const int64 L = Lag(GS.PressFrame, GS.BriefedFrame);
-					Check(GRun.Terminal->IsBriefed() && GRun.Terminal->AcceptsPayment() && L >= 0 && L <= 1 && GS.Progress >= 0.9999f,
-						FString::Printf(TEXT("briefing: the last row completed: the terminal works within a frame (%lld frames), the route whole (%.4f)"), L, GS.Progress));
+					// Brief 63: the terminal's wait as before; the route on its own clock, still under whole (it was whole here before).
+					Check(GRun.Terminal->IsBriefed() && GRun.Terminal->AcceptsPayment() && L >= 0 && L <= 1 && GS.Progress > 0.f && GS.Progress < 1.f,
+						FString::Printf(TEXT("briefing: the last row completed: the terminal works within a frame (%lld frames), the route under whole on its own clock (%.4f)"), L, GS.Progress));
 				}
 				else
 				{
@@ -1618,6 +1630,16 @@ namespace SkipLineDebug
 				FString::Printf(TEXT("briefing: the route's share never went back, every row said once and ended once, the terminal working (%s)"), *Counts));
 			Check(FMath::IsNearlyEqual(GRun.Terminal->GetBriefedRunSeconds(), GRun.Terminal->GetBriefedRunSeconds()) && GS.BriefedFrame != 0,
 				FString::Printf(TEXT("briefing: briefed once (run clock %.3f s)"), GRun.Terminal->GetBriefedRunSeconds()));
+			return 0.f;
+		}));
+		// Brief 63: the briefing said, the route goes on by itself to whole, RouteDrawSeconds after its start.
+		S.Add(WaitFor(TEXT("briefing: the route goes on to whole"), []() { return GS.Progress >= 1.f; }, 45.f, []()
+		{
+			const float Start = GRun.Terminal->GetRouteStartRunSeconds();
+			const double Clock = (TS() ? TS()->GetRunSeconds() : 0.0) - Start;
+			Check(Start >= 0.f && !GS.bProgressBack && FMath::Abs(Clock - UTheLastShiftSettings::Get()->GetHologramTuning().RouteDrawSeconds) <= 0.1,
+				FString::Printf(TEXT("briefing: the route went on by itself to whole, %.3f s after its start (RouteDrawSeconds %.1f), never back"), Clock,
+					UTheLastShiftSettings::Get()->GetHologramTuning().RouteDrawSeconds));
 			return 0.f;
 		}));
 		AddDoorWalk(S, TEXT("briefing, the terminal working"));

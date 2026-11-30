@@ -26,6 +26,9 @@ struct FInputActionValue;
 /** Brief 54: the pawn travelled DistanceCm on the ground in this frame. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPawnWalked, float, DistanceCm);
 
+/** Brief 63: the player's own key switched the flashlight, now on (bOn) or off. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnFlashlightSwitched, bool, bOn);
+
 /**
  * Test harness pawn for the LidarScan spike (TestLidar map only).
  * First-person movement, toggleable flashlight, time stop toggle, scan requests through the scan director, the
@@ -53,6 +56,14 @@ public:
 	 */
 	UPROPERTY(BlueprintAssignable, Category = "Test|Movement")
 	FOnPawnWalked OnWalked;
+
+	/**
+	 * Brief 63: the player's own key changed the flashlight's state (its new state). Only the key: a Stop putting it out, a
+	 * Resume giving it back and a map's start announce nothing, and neither does the key where it does nothing (a map
+	 * without the flashlight, while Stopped, behind the pause menu). The audio plays the switch's sound from it.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Test")
+	FOnFlashlightSwitched OnFlashlightSwitched;
 
 	/** The flashlight works in this map (its key toggles it). Set at BeginPlay from UTheLastShiftSettings::GetMapFlashlight. */
 	UFUNCTION(BlueprintPure, Category = "Test")

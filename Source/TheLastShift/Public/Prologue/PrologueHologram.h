@@ -23,8 +23,10 @@ class UTimeStateSubsystem;
  * strongest at the tip and fading to nothing at its end, with a slight flicker of its level. The beams do not turn. Every value comes from UTheLastShiftSettings::Hologram; the points and the beams take the hologram's
  * colour (ScanColors.Scan), the route the entity's own colour (ScanColors.Entity), whatever the entity-found state.
  *
- * The route is drawn by the share of the briefing typed, read from the briefing terminal (APrologueBriefingTerminal::
- * GetBriefingProgress01): none before the group starts, from node 1 to node 4 while it is typed, whole once it is done.
+ * Brief 63: the route draws on its own clock: nothing before the home AI's first row of the briefing starts to be typed
+ * (APrologueBriefingTerminal::GetRouteStartRunSeconds), then from node 1 to node 4 linearly over Hologram.RouteDrawSeconds
+ * of the run's clock (the turn's clock), whole after it; it reads nothing of the typing after its start (a row held, a
+ * gap, a row completed or skipped change nothing), never goes back and stands still only behind the pause menu.
  *
  * It is light, not a thing: unlit, no collision, no shadow, shown in Normal time only (hidden the moment time stops, so
  * no light is left on the black screen), and never seen by a scan: every part is hidden in scene captures, which is what
@@ -123,6 +125,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Hologram")
 	float GetRouteProgress01() const { return RouteProgress; }
 
+	/** Brief 63: the route's own clock now: the run's seconds since its start (-1 before it starts; with no briefing terminal, -1 and the route whole). */
+	UFUNCTION(BlueprintPure, Category = "Hologram")
+	float GetRouteClockSeconds() const;
+
 	/** The route's node Index (0..3) in world space now (it turns with the hologram). */
 	UFUNCTION(BlueprintPure, Category = "Hologram")
 	FVector GetRouteNodeWorld(int32 Index) const;
@@ -177,7 +183,8 @@ private:
 	/** Moves the parts to the run's time Seconds: the turn, the points' drift, the beams' flicker, the route's progress. */
 	void UpdateMotion(double Seconds);
 	void UpdateRoute(float Progress01);
-	float ReadBriefingProgress() const;
+	/** Brief 63: the route's share on its own clock now (1 with no briefing terminal). */
+	float ReadClockShare() const;
 
 	UPROPERTY(VisibleAnywhere, Category = "Hologram")
 	TObjectPtr<UInstancedStaticMeshComponent> Points;
@@ -224,7 +231,8 @@ private:
 	float TurnDegrees = 0.f;
 	float RouteProgress = -1.f;
 	float RouteOverride = -1.f;
-	float BriefingProgress = 0.f;
+	/** Brief 63: the route's share on its own clock, never going back. */
+	float ClockShare = 0.f;
 	int32 RouteNodesShown = 0;
 	bool bEnabled = true;
 	bool bShownWhileStoppedForTest = false;

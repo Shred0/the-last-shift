@@ -9,9 +9,15 @@
 //    cone that holds the whole hologram (measured on the points), length BeamLength of the way to the far side, the
 //    flicker changing their level only;
 //  - everything still behind the pause menu (turn, drift, flicker, the route's share);
-//  - the route drawn by the briefing terminal typing fixture rows: none before the Hologram group, the share of the text
-//    typed (rows weighted by their length), still between two rows and behind the pause menu, whole after the briefing and
-//    still whole later; with two rows (45 and 140 characters), four rows (20, 90, 35 and 60) and none;
+//  - Brief 63: the route on its own clock, with fixture rows and RouteDrawSeconds set for the session: nothing before the
+//    home AI's first Hologram row starts to be typed (nothing during an engineer's line before it), the share leaving 0
+//    within a frame of that start, then t / RouteDrawSeconds within one frame's worth at every frame, through a row's
+//    typing, its hold, the gap before the next row, rows completed and skipped with the key, never still under 1 but
+//    behind the pause menu, whole after RouteDrawSeconds within two frames, never going back; the hangar's terminal working
+//    within a frame of the last row's completion with the route under whole; RouteDrawSeconds halved, half the time; with
+//    no row, the start at the group's ask; the route whole on its own clock drawn as the whole route of before (a shot of
+//    each, one pose); RouteDrawSeconds the settings' again at the end. Two rows (45 and 140 characters, an engineer's line
+//    of 50 before them, 12 s), four rows (20, 90, 35 and 60, by the key, 6 s), none (6 s);
 //  - the route's colour measured on a shot from the doorway, with and without the beams, and the beams seen there (Brief
 //    48): over each beam's lower half, from its rod's tip to half its length, the median difference with the beams shown
 //    and hidden at least 50 levels (Brief 49: two thirds of the 75 the settings' 0.075 and 3.0 gave; 20 before), and no
@@ -109,19 +115,24 @@ namespace HologramTest
 		TArray<FTransform> BeamTransforms;
 		float LevelMin = 1.e9f, LevelMax = -1.f;
 		bool bBeamsMoved = false;
-		// route by the briefing
+		// Brief 63: the route on its own clock (fixture rows, an engineer line, RouteDrawSeconds for the session)
 		TArray<FString> RowNames;
 		TArray<int32> RowLengths;
-		double MaxRouteError = 0.0;
-		int32 RouteSamples = 0, RouteBackwards = 0, GapSamples = 0, GapMoves = 0, MenuMoves = 0, HoldFrames = 0;
-		float ExpectedMax = 0.f;
+		FString EngineerRow;
+		TStrongObjectPtr<UDataTable> EngineerFixture;
+		TSoftObjectPtr<UDataTable> SavedEngineer;
+		float SavedRouteSeconds = -1.f;
+		float RouteSeconds = 0.f;
 		int32 ScanCountBefore = 0;
-		float LastProgress = 0.f;
-		bool bRouteBeforeZero = true;
-		int32 LastRow = -1;
-		int32 LastShown = -1;
-		float FrozenProgress = -1.f;
-		bool bMenuChecked = false;
+		double FirstHomeSeenRun = -1.0, LeftZeroRun = -1.0, WholeClock = -1.0, KeyRun = -1.0, LastRun = -1.0, LastClock = -1.0, LastCompletedRun = -1.0;
+		double MaxFrame = 0.0, LastStep = 0.0, MaxClockError = 0.0;
+		double FirstWholeClock = -1.0;
+		float FirstRouteSeconds = -1.f;
+		int32 Samples = 0, ClockErrors = 0, StillUnderOne = 0, Backwards = 0, EngineerFrames = 0, EngineerDrawn = 0, BeforeStartFrames = 0, BeforeStartDrawn = 0;
+		int32 MenuSamples = 0, MenuMoves = 0, TypingFrames = 0, HoldFrames = 0, GapFrames = 0, AfterKeyFrames = 0, AfterBriefedFrames = 0;
+		float LastShare = 0.f;
+		float MenuShare = -1.f;
+		TArray<FTransform> RouteInstances;
 	};
 	static FRun G;
 
@@ -414,89 +425,118 @@ namespace HologramTest
 		return Out + TEXT(". Along the length (share from the rod's tip: median difference): ") + Bins;
 	}
 
-	// --- the route's expected share, from the fixture rows' lengths and the channel ---
+	// --- Brief 63: the route on its own clock ---
 
-	static float ExpectedShare()
+	/** The route's own clock now: the run's seconds since the terminal recorded its start (-1 before). */
+	static double RouteClock()
 	{
-		const UTextChannelComponent* C = Channel();
-		if (!C || G.RowNames.IsEmpty())
-		{
-			return -1.f;
-		}
-		const int32 Index = G.RowNames.IndexOfByKey(C->GetCurrentRowName().ToString());
-		if (Index == INDEX_NONE)
-		{
-			return -1.f;
-		}
-		double Total = 0.0, Before = 0.0;
-		for (int32 I = 0; I < G.RowLengths.Num(); ++I)
-		{
-			Total += G.RowLengths[I];
-			Before += I < Index ? G.RowLengths[I] : 0;
-		}
-		const int32 Len = C->GetCurrentText().Len();
-		const double Share = Len > 0 ? FMath::Clamp(static_cast<double>(C->GetShownCells()) / Len, 0.0, 1.0) : 1.0;
-		return static_cast<float>((Before + G.RowLengths[Index] * Share) / Total);
+		const APrologueBriefingTerminal* B = Briefing();
+		const double Start = B ? static_cast<double>(B->GetRouteStartRunSeconds()) : -1.0;
+		return Start < 0.0 ? -1.0 : RunSeconds() - Start;
 	}
 
-	/** Each frame while the briefing is said: the route's share against the share of the fixture's text typed. */
+	/**
+	 * Each frame while the briefing is said: the route's share against its own clock (t / RouteDrawSeconds), what it does
+	 * before its start (nothing, the engineer's line included), whether it ever stands still under 1 outside the pause menu,
+	 * when it leaves 0 and when it is whole.
+	 */
 	static bool SampleRoute(float)
 	{
 		const APrologueHologram* H = Holo();
 		const UTextChannelComponent* C = Channel();
-		if (!H || !C)
+		const APrologueBriefingTerminal* B = Briefing();
+		if (!H || !C || !B)
 		{
 			return true;
 		}
-		const float Actual = H->GetRouteProgress01();
-		if (Actual + 1.e-4f < G.LastProgress)
+		const double Run = RunSeconds();
+		const double Step = G.LastRun >= 0.0 ? Run - G.LastRun : 0.0;
+		G.MaxFrame = FMath::Max(G.MaxFrame, Step);
+		const float Share = H->GetRouteProgress01();
+		const FString Row = C->GetCurrentRowName().ToString();
+		const int32 Index = G.RowNames.IndexOfByKey(Row);
+		// The instant the home AI's first row first shows on the channel (as the sampler sees it).
+		if (G.FirstHomeSeenRun < 0.0 && !G.RowNames.IsEmpty() && Row == G.RowNames[0])
 		{
-			++G.RouteBackwards;
+			G.FirstHomeSeenRun = Run;
 		}
-		const float Expected = ExpectedShare();
-		const int32 Index = G.RowNames.IndexOfByKey(C->GetCurrentRowName().ToString());
-		const int32 Shown = C->GetShownCells();
-		const bool bHolding = Index != INDEX_NONE && Shown >= C->GetCurrentText().Len();
+		if (!G.EngineerRow.IsEmpty() && Row == G.EngineerRow)
+		{
+			++G.EngineerFrames;
+			G.EngineerDrawn += Share > 0.f || H->GetRouteNodesShown() > 0 ? 1 : 0;
+		}
+		const double Clock = RouteClock();
+		if (Clock < 0.0)
+		{
+			G.BeforeStartDrawn += Share > 0.f ? 1 : 0;
+			++G.BeforeStartFrames;
+		}
+		if (Share + 1.e-5f < G.LastShare)
+		{
+			++G.Backwards;
+		}
 		if (Frozen())
 		{
-			// Behind the pause menu: the share stands still.
-			if (G.FrozenProgress < 0.f)
+			// Behind the pause menu the route stands still.
+			if (G.MenuShare < 0.f)
 			{
-				G.FrozenProgress = Actual;
+				G.MenuShare = Share;
 			}
-			G.bMenuChecked = true;
-			G.MenuMoves += FMath::IsNearlyEqual(Actual, G.FrozenProgress, 1.e-5f) ? 0 : 1;
-			G.HoldFrames = 0;
+			++G.MenuSamples;
+			G.MenuMoves += FMath::IsNearlyEqual(Share, G.MenuShare, 1.e-6f) ? 0 : 1;
 		}
 		else
 		{
-			G.FrozenProgress = -1.f;
-			if (Expected >= 0.f)
+			G.MenuShare = -1.f;
+			if (Clock >= 0.0 && G.RouteSeconds > 0.f)
 			{
-				// The terminal keeps the highest share reached (a row restarted by a Stop does not undo it): so does the expectation.
-				G.ExpectedMax = FMath::Max(G.ExpectedMax, Expected);
-				G.MaxRouteError = FMath::Max(G.MaxRouteError, static_cast<double>(FMath::Abs(Actual - G.ExpectedMax)));
-				++G.RouteSamples;
-			}
-			// Between two rows (a row typed out and held, or none being typed after one): after three such frames, the share stands still.
-			if (bHolding || (Index == INDEX_NONE && G.LastRow != INDEX_NONE) || (Index == INDEX_NONE && G.HoldFrames > 0))
-			{
-				++G.HoldFrames;
-				if (G.HoldFrames > 3)
+				// One frame's worth: the sampler may see the hologram one frame behind the run's clock.
+				const double Expected = FMath::Clamp(Clock / G.RouteSeconds, 0.0, 1.0);
+				const double Tolerance = FMath::Max(Step, G.LastStep) / G.RouteSeconds + 1.e-4;
+				const double Error = FMath::Abs(Share - Expected);
+				G.MaxClockError = FMath::Max(G.MaxClockError, Error);
+				G.ClockErrors += Error > Tolerance ? 1 : 0;
+				++G.Samples;
+				if (G.LeftZeroRun < 0.0 && Share > 0.f)
 				{
-					++G.GapSamples;
-					G.GapMoves += FMath::IsNearlyEqual(Actual, G.LastProgress, 1.e-5f) ? 0 : 1;
+					G.LeftZeroRun = Run;
+				}
+				// Moving: under 1 and the clock moved, it must have grown since the last frame.
+				if (Step > 0.0 && G.LastShare < 1.f && G.LastClock >= 0.0 && Share <= G.LastShare)
+				{
+					++G.StillUnderOne;
+				}
+				if (Share < 1.f)
+				{
+					const bool bTyping = Index != INDEX_NONE && C->GetShownCells() < C->GetCurrentText().Len();
+					const bool bHolding = Index != INDEX_NONE && !bTyping;
+					G.TypingFrames += bTyping ? 1 : 0;
+					G.HoldFrames += bHolding ? 1 : 0;
+					G.GapFrames += Index == INDEX_NONE && !B->IsBriefed() ? 1 : 0;
+					G.AfterKeyFrames += G.KeyRun >= 0.0 && Run - G.KeyRun < 0.5 ? 1 : 0;
+					G.AfterBriefedFrames += B->IsBriefed() ? 1 : 0;
+				}
+				if (G.WholeClock < 0.0 && Share >= 1.f)
+				{
+					G.WholeClock = Clock;
 				}
 			}
-			else
-			{
-				G.HoldFrames = 0;
-			}
 		}
-		G.LastProgress = Actual;
-		G.LastRow = Index;
-		G.LastShown = Shown;
+		G.LastShare = Share;
+		G.LastClock = Clock;
+		G.LastStep = Step > 0.0 ? Step : G.LastStep;
+		G.LastRun = Run;
 		return true;
+	}
+
+	static void ResetSamples()
+	{
+		G.FirstHomeSeenRun = G.LeftZeroRun = G.WholeClock = G.KeyRun = G.LastRun = G.LastClock = -1.0;
+		G.MaxFrame = G.LastStep = G.MaxClockError = 0.0;
+		G.Samples = G.ClockErrors = G.StillUnderOne = G.Backwards = G.EngineerFrames = G.EngineerDrawn = G.BeforeStartFrames = G.BeforeStartDrawn = 0;
+		G.MenuSamples = G.MenuMoves = G.TypingFrames = G.HoldFrames = G.GapFrames = G.AfterKeyFrames = G.AfterBriefedFrames = 0;
+		G.LastShare = 0.f;
+		G.MenuShare = -1.f;
 	}
 
 	static UDataTable* BuildFixture(const TArray<int32>& Lengths)
@@ -509,7 +549,8 @@ namespace HologramTest
 		{
 			FPrologueRow Row;
 			Row.Group = PrologueGroups::Hologram;
-			Row.Order = I + 1;
+			// Fixture rows: orders and keys from 901, which no narrative row uses.
+			Row.Order = 901 + I;
 			FString Text = FString::Printf(TEXT("Fixture briefing line %d."), I + 1);
 			while (Text.Len() < Lengths[I])
 			{
@@ -517,7 +558,7 @@ namespace HologramTest
 			}
 			Text = Text.Left(Lengths[I]);
 			Row.Text = FText::FromString(Text);
-			const FName Name(*FString::Printf(TEXT("Hologram_%d"), I + 1));
+			const FName Name(*FString::Printf(TEXT("Hologram_%d"), 901 + I));
 			Table->AddRow(Name, Row);
 			G.RowNames.Add(Name.ToString());
 			G.RowLengths.Add(Text.Len());
@@ -525,22 +566,66 @@ namespace HologramTest
 		return Table;
 	}
 
-	static void UseFixture(const TArray<int32>& Lengths)
+	/** An engineer's line of EngineerLength characters before the first fixture row (0: an empty engineer table). */
+	static UDataTable* BuildEngineerFixture(int32 EngineerLength)
+	{
+		UDataTable* Table = NewObject<UDataTable>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UDataTable::StaticClass(), TEXT("DT_TlsHologramEngineer")));
+		Table->RowStruct = FEngineerLineRow::StaticStruct();
+		G.EngineerRow.Reset();
+		if (EngineerLength > 0 && !G.RowNames.IsEmpty())
+		{
+			FEngineerLineRow Line;
+			Line.Before = FName(*G.RowNames[0]);
+			Line.Order = 901;
+			FString Text = TEXT("Fixture engineer line.");
+			while (Text.Len() < EngineerLength)
+			{
+				Text += TEXT(" Wait");
+			}
+			Line.Text = FText::FromString(Text.Left(EngineerLength));
+			const FName Name(*FString::Printf(TEXT("E_%s_901"), *G.RowNames[0]));
+			Table->AddRow(Name, Line);
+			G.EngineerRow = Name.ToString();
+		}
+		return Table;
+	}
+
+	static void UseFixture(const TArray<int32>& Lengths, int32 EngineerLength, float RouteSeconds)
 	{
 		UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
 		if (!G.bSavedTable)
 		{
 			G.SavedPrologue = Settings->PrologueTable;
+			G.SavedEngineer = Settings->EngineerLinesTable;
+			G.SavedRouteSeconds = Settings->Hologram.RouteDrawSeconds;
 			G.bSavedTable = true;
 		}
 		G.Fixture.Reset(BuildFixture(Lengths));
+		G.EngineerFixture.Reset(BuildEngineerFixture(EngineerLength));
 		Settings->PrologueTable = TSoftObjectPtr<UDataTable>(G.Fixture.Get());
+		Settings->EngineerLinesTable = TSoftObjectPtr<UDataTable>(G.EngineerFixture.Get());
+		// The route's time for the session (the checks never read the real rows' length).
+		Settings->Hologram.RouteDrawSeconds = RouteSeconds;
+		G.RouteSeconds = UTheLastShiftSettings::Get()->GetHologramTuning().RouteDrawSeconds;
 		FString Text;
 		for (int32 I = 0; I < G.RowLengths.Num(); ++I)
 		{
 			Text += FString::Printf(TEXT(" %s (%d)"), *G.RowNames[I], G.RowLengths[I]);
 		}
-		Note(FString::Printf(TEXT("fixture prologue table: %d Hologram rows:%s"), G.RowLengths.Num(), Text.IsEmpty() ? TEXT(" none") : *Text));
+		Note(FString::Printf(TEXT("fixture prologue table: %d Hologram rows:%s; engineer line %s; RouteDrawSeconds %.2f s for the session"), G.RowLengths.Num(),
+			Text.IsEmpty() ? TEXT(" none") : *Text, G.EngineerRow.IsEmpty() ? TEXT("none") : *FString::Printf(TEXT("%s (%d)"), *G.EngineerRow, EngineerLength), G.RouteSeconds));
+	}
+
+	static void RestoreSettings()
+	{
+		if (G.bSavedTable)
+		{
+			UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
+			Settings->PrologueTable = G.SavedPrologue;
+			Settings->EngineerLinesTable = G.SavedEngineer;
+			Settings->Hologram.RouteDrawSeconds = G.SavedRouteSeconds;
+			G.bSavedTable = false;
+		}
 	}
 
 	static const APrologueLineTrigger* HologramTrigger()
@@ -558,13 +643,16 @@ namespace HologramTest
 
 	static const FVector GHoloCentre(1810.f, 870.f, 250.f);
 
-	// --- one fixture: reload the home map, then the route through the briefing ---
+	/** How a fixture run goes: the pause menu in the first row's hold, the rows completed and skipped with the key. */
+	enum class ERouteRun : uint8 { Typed, Keys, NoRow };
 
-	static void AddRouteRun(TArray<FStep>& S, const FString& Label, const TArray<int32>& Lengths, bool bMenuInRow)
+	// --- one fixture: reload the home map, then the route through the briefing on its own clock ---
+
+	static void AddRouteRun(TArray<FStep>& S, const FString& Label, const TArray<int32>& Lengths, int32 EngineerLength, float RouteSeconds, ERouteRun Mode)
 	{
-		S.Add(Do(Label + TEXT(": the fixture, the home map again"), [Lengths]()
+		S.Add(Do(Label + TEXT(": the fixture, the home map again"), [Lengths, EngineerLength, RouteSeconds]()
 		{
-			UseFixture(Lengths);
+			UseFixture(Lengths, EngineerLength, RouteSeconds);
 			UGameplayStatics::OpenLevel(W(), FName(TEXT("/Game/TheLastShift/Maps/Prologue_Home")));
 			return 1.f;
 		}));
@@ -580,68 +668,227 @@ namespace HologramTest
 		S.Add(Do(Label + TEXT(": before the Hologram group"), [Label]()
 		{
 			const APrologueHologram* H = Holo();
-			Check(H && H->GetRouteProgress01() == 0.f && H->GetRouteNodesShown() == 0 && !Briefing()->HasBriefingStarted(),
-				FString::Printf(TEXT("%s: before the Hologram group no route (share %.3f, %d nodes, briefing started %d)"), *Label,
-					H ? H->GetRouteProgress01() : -1.f, H ? H->GetRouteNodesShown() : -1, Briefing()->HasBriefingStarted() ? 1 : 0));
-			G.MaxRouteError = 0.0;
-			G.ExpectedMax = 0.f;
-			G.RouteSamples = G.RouteBackwards = G.GapSamples = G.GapMoves = G.MenuMoves = G.HoldFrames = 0;
-			G.LastProgress = 0.f;
-			G.LastRow = -1;
-			G.LastShown = -1;
-			G.FrozenProgress = -1.f;
-			G.bMenuChecked = false;
+			Check(H && H->GetRouteProgress01() == 0.f && H->GetRouteNodesShown() == 0 && !Briefing()->HasBriefingStarted() && Briefing()->GetRouteStartRunSeconds() < 0.f,
+				FString::Printf(TEXT("%s: before the Hologram group no route (share %.3f, %d nodes, briefing started %d, start %.3f)"), *Label,
+					H ? H->GetRouteProgress01() : -1.f, H ? H->GetRouteNodesShown() : -1, Briefing()->HasBriefingStarted() ? 1 : 0, Briefing()->GetRouteStartRunSeconds()));
+			ResetSamples();
 			G.Sampler = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&SampleRoute));
 			// Into the monitor room: the Hologram line trigger asks for the group.
 			StandAt(1810.0, 600.0, GHoloCentre);
 			return 0.f;
 		}));
-		if (bMenuInRow)
+		if (Mode == ERouteRun::NoRow)
 		{
-			// Halfway into the second row: the pause menu for 1.5 s, the share must not move.
-			S.Add(WaitFor(Label + TEXT(": halfway into the second row"), []()
+			S.Add(WaitFor(Label + TEXT(": the group asked for"), []() { return Briefing() && Briefing()->HasBriefingStarted(); }, 20.f, [Label]()
+			{
+				// Criterion 1 with no row: the route starts as the group is asked for (the waits' rule: no row, at once).
+				Check(Briefing()->GetRouteStartRunSeconds() >= 0.f && FMath::Abs(RunSeconds() - Briefing()->GetRouteStartRunSeconds()) <= FMath::Max(G.MaxFrame, 0.05) * 1.5,
+					FString::Printf(TEXT("%s: with no row the route starts as the group is asked for (start %.3f, run clock %.3f)"), *Label, Briefing()->GetRouteStartRunSeconds(), RunSeconds()));
+				return 0.f;
+			}));
+		}
+		else
+		{
+			// Criterion 1: nothing before the home AI's first row; it leaves 0 within a frame of that row's start.
+			S.Add(WaitFor(Label + TEXT(": the home AI's first row starts"), []() { return G.FirstHomeSeenRun >= 0.0; }, 30.f, [Label]()
+			{
+				Check(G.BeforeStartDrawn == 0, FString::Printf(TEXT("%s: nothing drawn before the home AI's first row (%d frames before it, %d drawn)"),
+					*Label, G.BeforeStartFrames, G.BeforeStartDrawn));
+				if (!G.EngineerRow.IsEmpty())
+				{
+					Check(G.EngineerFrames > 10 && G.EngineerDrawn == 0, FString::Printf(TEXT("%s: nothing drawn while the engineer's line before it is said (%d frames of %s, %d drawn)"),
+						*Label, G.EngineerFrames, *G.EngineerRow, G.EngineerDrawn));
+				}
+				return 0.f;
+			}));
+			S.Add(WaitFor(Label + TEXT(": the share leaves 0"), []() { return G.LeftZeroRun >= 0.0; }, 5.f, [Label]()
+			{
+				// Measured against the instant the sampler first saw the row on the channel; a frame: the largest step of the
+				// run's clock between two samples of this run.
+				const double Frame = FMath::Max(G.MaxFrame, 1.0 / 240.0);
+				const double Recorded = Briefing()->GetRouteStartRunSeconds() - G.FirstHomeSeenRun;
+				const double After = G.LeftZeroRun - G.FirstHomeSeenRun;
+				Check(FMath::Abs(Recorded) <= 1.e-4 && After >= 0.0 && After <= Frame * 1.01 + 1.e-4,
+					FString::Printf(TEXT("%s: the route's start recorded at the row's start (%.4f s from it) and the share leaves 0 within a frame of it (%.4f s after it, frame %.4f s)"),
+						*Label, Recorded, After, Frame));
+				return 0.f;
+			}));
+		}
+		if (Mode == ERouteRun::Typed)
+		{
+			// Criterion 2: the pause menu in the first row's hold, for 1.5 s.
+			S.Add(WaitFor(Label + TEXT(": the first row held"), []()
 			{
 				const UTextChannelComponent* C = Channel();
-				return C && G.RowNames.Num() > 1 && C->GetCurrentRowName().ToString() == G.RowNames[1] && C->GetShownCells() * 2 >= C->GetCurrentText().Len();
+				return C && C->GetCurrentRowName().ToString() == G.RowNames[0] && C->IsCurrentTypedOut() && C->GetShownCells() >= C->GetCurrentText().Len();
 			}, 30.f, []()
 			{
-				Check(OpenMenu(), TEXT("the pause menu opens halfway into the second row"));
+				Check(OpenMenu(), TEXT("the pause menu opens in the first row's hold"));
 				return 1.5f;
 			}));
 			S.Add(Do(Label + TEXT(": the menu closed"), [Label]()
 			{
 				CloseMenu();
-				Check(G.bMenuChecked && G.MenuMoves == 0, FString::Printf(TEXT("%s: behind the pause menu the route's share stood still (%d samples moved)"), *Label, G.MenuMoves));
+				Check(G.MenuSamples > 10 && G.MenuMoves == 0, FString::Printf(TEXT("%s: behind the pause menu the route stood still (%d samples, %d moved)"), *Label, G.MenuSamples, G.MenuMoves));
 				return 0.f;
 			}));
 		}
-		S.Add(WaitFor(Label + TEXT(": the briefing said"), []() { const APrologueBriefingTerminal* B = Briefing(); return B && B->IsBriefed(); }, 60.f, [Label]()
+		else if (Mode == ERouteRun::Keys)
 		{
-			const APrologueHologram* H = Holo();
-			Check(H && FMath::IsNearlyEqual(H->GetRouteProgress01(), 1.f) && H->GetRouteNodesShown() == 4,
-				FString::Printf(TEXT("%s: the briefing said, the whole route (share %.3f, %d nodes)"), *Label, H ? H->GetRouteProgress01() : -1.f, H ? H->GetRouteNodesShown() : -1));
-			return 3.f;
+			// Criteria 2 and 4: every row completed with the key halfway through its typing, then skipped.
+			for (int32 I = 0; I < Lengths.Num(); ++I)
+			{
+				const bool bLast = I == Lengths.Num() - 1;
+				S.Add(WaitFor(Label + FString::Printf(TEXT(": row %d halfway"), I + 1), [I]()
+				{
+					const UTextChannelComponent* C = Channel();
+					return C && C->GetCurrentRowName().ToString() == G.RowNames[I] && C->GetShownCells() * 2 >= C->GetCurrentText().Len();
+				}, 30.f, [Label, I, bLast]()
+				{
+					const ETextSkipStep Step = Channel()->SkipStep();
+					G.KeyRun = RunSeconds();
+					Check(Step == ETextSkipStep::Completed, FString::Printf(TEXT("%s: row %d completed with the key"), *Label, I + 1));
+					if (bLast)
+					{
+						G.LastCompletedRun = G.KeyRun;
+					}
+					return 0.3f;
+				}));
+				if (!bLast)
+				{
+					S.Add(Do(Label + FString::Printf(TEXT(": row %d skipped"), I + 1), [Label, I]()
+					{
+						const ETextSkipStep Step = Channel()->SkipStep();
+						G.KeyRun = RunSeconds();
+						Check(Step == ETextSkipStep::Skipped, FString::Printf(TEXT("%s: row %d skipped with the key"), *Label, I + 1));
+						return 0.f;
+					}));
+				}
+			}
+			S.Add(WaitFor(Label + TEXT(": the terminal works"), []() { return Briefing()->IsBriefed(); }, 5.f, [Label]()
+			{
+				const double Frame = FMath::Max(G.MaxFrame, 1.0 / 240.0);
+				const double After = Briefing()->GetBriefedRunSeconds() - G.LastCompletedRun;
+				const float Share = Holo()->GetRouteProgress01();
+				Check(After >= -1.e-4 && After <= Frame * 1.01 + 1.e-4 && Share < 1.f,
+					FString::Printf(TEXT("%s: the hangar's terminal works within a frame of the last row's completion (%.4f s after it, frame %.4f s) with the route under whole (share %.3f)"),
+						*Label, After, Frame, Share));
+				return 0.f;
+			}));
+		}
+		S.Add(WaitFor(Label + TEXT(": the route whole"), []() { return G.WholeClock >= 0.0; }, 130.f, [Label]()
+		{
+			const double Frame = FMath::Max(G.MaxFrame, 1.0 / 240.0);
+			Check(FMath::Abs(G.WholeClock - G.RouteSeconds) <= 2.0 * Frame + 1.e-4,
+				FString::Printf(TEXT("%s: whole %.4f s after its start on its own clock, RouteDrawSeconds %.2f (two frames: %.4f s)"), *Label, G.WholeClock, G.RouteSeconds, 2.0 * Frame));
+			if (G.FirstWholeClock < 0.0)
+			{
+				G.FirstWholeClock = G.WholeClock;
+				G.FirstRouteSeconds = G.RouteSeconds;
+			}
+			else
+			{
+				// Criterion 5: halved, the route takes half the time.
+				Check(FMath::IsNearlyEqual(G.RouteSeconds * 2.f, G.FirstRouteSeconds, 1.e-3f) && FMath::Abs(G.WholeClock * 2.0 - G.FirstWholeClock) <= 4.0 * Frame + 1.e-4,
+					FString::Printf(TEXT("%s: RouteDrawSeconds halved (%.2f against %.2f): whole in %.4f s against %.4f s"), *Label, G.RouteSeconds, G.FirstRouteSeconds, G.WholeClock, G.FirstWholeClock));
+			}
+			return 2.f;
 		}));
-		S.Add(Do(Label + TEXT(": still whole later"), [Label, Lengths]()
+		S.Add(Do(Label + TEXT(": still whole later"), [Label, Mode]()
 		{
 			FTSTicker::GetCoreTicker().RemoveTicker(G.Sampler);
 			G.Sampler.Reset();
 			const APrologueHologram* H = Holo();
-			Check(H && FMath::IsNearlyEqual(H->GetRouteProgress01(), 1.f) && H->GetRouteNodesShown() == 4,
-				FString::Printf(TEXT("%s: 3 s after the briefing the route is still whole (share %.3f, %d nodes)"), *Label, H ? H->GetRouteProgress01() : -1.f, H ? H->GetRouteNodesShown() : -1));
-			if (!Lengths.IsEmpty())
+			Check(H && FMath::IsNearlyEqual(H->GetRouteProgress01(), 1.f) && H->GetRouteNodesShown() == 4 && G.Backwards == 0,
+				FString::Printf(TEXT("%s: 2 s after it the route is still whole (share %.3f, %d nodes) and it never went back (%d times)"), *Label, H ? H->GetRouteProgress01() : -1.f,
+					H ? H->GetRouteNodesShown() : -1, G.Backwards));
+			// Criterion 2: t / RouteDrawSeconds within one frame's worth at every frame, never still under 1 but behind the menu.
+			Check(G.Samples > 60 && G.ClockErrors == 0 && G.StillUnderOne == 0,
+				FString::Printf(TEXT("%s: at every frame the share was t / RouteDrawSeconds within one frame's worth (%d samples, %d off, largest difference %.5f) and it never stood still under 1 (%d frames)"),
+					*Label, G.Samples, G.ClockErrors, G.MaxClockError, G.StillUnderOne));
+			if (Mode == ERouteRun::Typed)
 			{
-				Check(G.RouteSamples > 20 && G.MaxRouteError <= 0.02,
-					FString::Printf(TEXT("%s: while it was typed the route's share followed the share of the text typed, rows weighted by their length (%d samples, largest difference %.4f)"),
-						*Label, G.RouteSamples, G.MaxRouteError));
-				Check(G.RouteBackwards == 0, FString::Printf(TEXT("%s: the share never went back (%d times)"), *Label, G.RouteBackwards));
-				if (Lengths.Num() > 1)
-				{
-					Check(G.GapSamples > 0 && G.GapMoves == 0, FString::Printf(TEXT("%s: between two rows the share stood still (%d samples between rows, %d moved)"), *Label, G.GapSamples, G.GapMoves));
-				}
+				Check(G.TypingFrames > 10 && G.HoldFrames > 10 && G.GapFrames > 3 && G.AfterBriefedFrames > 10,
+					FString::Printf(TEXT("%s: the route moved through a row's typing (%d frames), its hold (%d), the gap before the next row (%d) and after the briefing was said (%d)"),
+						*Label, G.TypingFrames, G.HoldFrames, G.GapFrames, G.AfterBriefedFrames));
+			}
+			else if (Mode == ERouteRun::Keys)
+			{
+				Check(G.AfterKeyFrames > 10 && G.AfterBriefedFrames > 10,
+					FString::Printf(TEXT("%s: the route moved after rows completed and skipped with the key (%d frames within 0.5 s of a key) and after the briefing was said (%d)"),
+						*Label, G.AfterKeyFrames, G.AfterBriefedFrames));
 			}
 			return 0.f;
 		}));
+		if (Mode == ERouteRun::Typed)
+		{
+			// Criterion 6: whole on its own clock, it is drawn as the route whole was (UpdateRoute(1), the override's): one
+			// pose, the motion held, a shot of each.
+			S.Add(Do(Label + TEXT(": the doorway, motion held"), []()
+			{
+				StandAt(1810.0, 230.0, GHoloCentre);
+				return 1.f;
+			}));
+			S.Add(Do(Label + TEXT(": hold"), []() { Holo()->SetMotionFrozenForTest(true); return 0.3f; }));
+			AddShot(S, TEXT("Route_Clock_Whole"));
+			S.Add(Do(Label + TEXT(": the override's whole route"), []()
+			{
+				G.RouteInstances.Reset();
+				const UInstancedStaticMeshComponent* R = Holo()->GetRouteComponent();
+				for (int32 I = 0; I < R->GetInstanceCount(); ++I)
+				{
+					FTransform T;
+					R->GetInstanceTransform(I, T, false);
+					G.RouteInstances.Add(T);
+				}
+				Holo()->SetRouteProgressOverride(1.f);
+				return 0.3f;
+			}));
+			AddShot(S, TEXT("Route_Override_Whole"));
+			S.Add(Do(Label + TEXT(": the whole route looks as before"), [Label]()
+			{
+				APrologueHologram* H = Holo();
+				H->SetRouteProgressOverride(-1.f);
+				H->SetMotionFrozenForTest(false);
+				const FShotPixels* A = G.Shots.Find(TEXT("Route_Clock_Whole"));
+				const FShotPixels* B = G.Shots.Find(TEXT("Route_Override_Whole"));
+				int32 Differ = 0, Largest = 0, Entity = 0, Instances = 0;
+				const UInstancedStaticMeshComponent* R = H->GetRouteComponent();
+				for (int32 I = 0; I < R->GetInstanceCount(); ++I)
+				{
+					FTransform T;
+					R->GetInstanceTransform(I, T, false);
+					Instances += G.RouteInstances.IsValidIndex(I) && G.RouteInstances[I].Equals(T, 1.e-3f) ? 1 : 0;
+				}
+				const FLinearColor E = UTheLastShiftSettings::GetScanColors().Entity;
+				// The route's pixels: the entity's colour's strongest channel well above the other two.
+				const int32 Main = (E.R >= E.G && E.R >= E.B) ? 0 : (E.G >= E.B ? 1 : 2);
+				if (A && B && A->Pixels.Num() == B->Pixels.Num())
+				{
+					for (int32 I = 0; I < A->Pixels.Num(); ++I)
+					{
+						const FColor& P = A->Pixels[I];
+						const FColor& Q = B->Pixels[I];
+						// Only where either shot shows the route (the room's rack lights blink on the run's clock elsewhere).
+						const int32 Ch[3] = { P.R, P.G, P.B };
+						const int32 Cq[3] = { Q.R, Q.G, Q.B };
+						const auto IsRoute = [Main](const int32* C) { return C[Main] > 100 && 2 * C[Main] > 3 * C[(Main + 1) % 3] && 2 * C[Main] > 3 * C[(Main + 2) % 3]; };
+						if (!IsRoute(Ch) && !IsRoute(Cq))
+						{
+							continue;
+						}
+						++Entity;
+						const int32 D = FMath::Max3(FMath::Abs(P.R - Q.R), FMath::Abs(P.G - Q.G), FMath::Abs(P.B - Q.B));
+						Largest = FMath::Max(Largest, D);
+						Differ += D > 3 ? 1 : 0;
+					}
+				}
+				Check(A && B && A->Pixels.Num() > 0 && Differ == 0 && Entity > 20 && Instances == R->GetInstanceCount() && Instances == 7,
+					FString::Printf(TEXT("%s: the route whole on its own clock is drawn as the whole route of before (its %d instances the same, of %d; one pose, motion held: of the %d pixels where either shot shows the route, %d differ by more than 3 levels, largest %d)"),
+						*Label, Instances, R->GetInstanceCount(), Entity, Differ, Largest));
+				return 0.f;
+			}));
+		}
 	}
 
 	// --- the scan's capture with each part shown while Stopped ---
@@ -736,12 +983,12 @@ namespace HologramTest
 				FTSTicker::GetCoreTicker().RemoveTicker(G.Sampler);
 				G.Sampler.Reset();
 			}
-			if (G.bSavedTable)
-			{
-				GetMutableDefault<UTheLastShiftSettings>()->PrologueTable = G.SavedPrologue;
-				G.bSavedTable = false;
-			}
+			RestoreSettings();
+			Check(FMath::IsNearlyEqual(UTheLastShiftSettings::Get()->Hologram.RouteDrawSeconds, GetDefault<UTheLastShiftSettings>()->Hologram.RouteDrawSeconds)
+				&& (G.SavedRouteSeconds < 0.f || FMath::IsNearlyEqual(UTheLastShiftSettings::Get()->Hologram.RouteDrawSeconds, G.SavedRouteSeconds)),
+				FString::Printf(TEXT("at the end RouteDrawSeconds is the settings' value again (%.2f s)"), UTheLastShiftSettings::Get()->Hologram.RouteDrawSeconds));
 			G.Fixture.Reset();
+			G.EngineerFixture.Reset();
 			if (G.ShotHandle.IsValid())
 			{
 				UGameViewportClient::OnScreenshotCaptured().Remove(G.ShotHandle);
@@ -1257,10 +1504,12 @@ namespace HologramTest
 			}));
 		}
 
-		// --- the route by the briefing, three fixtures (each reloads the home map) ---
-		AddRouteRun(S, TEXT("two rows"), { 45, 140 }, false);
-		AddRouteRun(S, TEXT("four rows"), { 20, 90, 35, 60 }, true);
-		AddRouteRun(S, TEXT("no row"), {}, false);
+		// --- Brief 63: the route on its own clock, three fixtures (each reloads the home map), RouteDrawSeconds set for the
+		// session: 12 s with an engineer's line before two rows (typed, the pause menu in the first row's hold); 6 s (halved)
+		// with four rows completed and skipped with the key; 6 s with no row. ---
+		AddRouteRun(S, TEXT("two rows typed"), { 45, 140 }, 50, 12.f, ERouteRun::Typed);
+		AddRouteRun(S, TEXT("four rows by the key"), { 20, 90, 35, 60 }, 0, 6.f, ERouteRun::Keys);
+		AddRouteRun(S, TEXT("no row"), {}, 0, 6.f, ERouteRun::NoRow);
 
 		Note(FString::Printf(TEXT("===== %d steps ====="), S.Num()));
 		G.Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&Tick));
@@ -1269,7 +1518,7 @@ namespace HologramTest
 
 static FAutoConsoleCommandWithWorldAndArgs GTlsHologramTestCommand(
 	TEXT("tls.HologramTest"),
-	TEXT("tls.HologramTest [Quit=0] [tune]: (fresh PIE or a package, in Prologue_Home) Brief 18's hologram: parts and colours, the turn, the drift, the beams, behind the pause menu, the route's colour on a shot and the beams seen on it (over each beam's lower half a median difference of 50 levels or more with the beams shown and hidden, no pixel pushed above 200; then BeamLevel 0.05 and BeamFadePower 5.0 set for the session must fail that floor), nothing while Stopped or in the scan's capture (each part, two poses), the route drawn by the briefing with fixture rows (two rows, four rows, none). tune: the beams' measure only, for pairs of BeamLevel and BeamFadePower set for the session (TUNE lines). Shots to Saved/Screenshots/Brief49."),
+	TEXT("tls.HologramTest [Quit=0] [tune]: (fresh PIE or a package, in Prologue_Home) Brief 18's hologram: parts and colours, the turn, the drift, the beams, behind the pause menu, the route's colour on a shot and the beams seen on it (over each beam's lower half a median difference of 50 levels or more with the beams shown and hidden, no pixel pushed above 200; then BeamLevel 0.05 and BeamFadePower 5.0 set for the session must fail that floor), nothing while Stopped or in the scan's capture (each part, two poses), the route on its own clock with fixture rows (two rows typed with an engineer's line before them and the pause menu, four rows by the Skip line key with RouteDrawSeconds halved, none). tune: the beams' measure only, for pairs of BeamLevel and BeamFadePower set for the session (TUNE lines). Shots to Saved/Screenshots/Brief49."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld*)
 	{
 		HologramTest::Start(Args.Num() > 0 && FCString::Atoi(*Args[0]) != 0, Args.Contains(TEXT("tune")));

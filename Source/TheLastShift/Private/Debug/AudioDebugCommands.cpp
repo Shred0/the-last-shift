@@ -11,6 +11,9 @@
 // payment, a free one, reading a log again and a refusal; the area's gate door and a spawned door opening and closing,
 // each a timed motion (Brief 46);
 // an empty slot; the commands; then every exit from stopped time (a Resume, a contact with each response, a graze).
+// Brief 63, first: the flashlight's key in Normal time (off asks FlashlightOff once, on FlashlightOn once, the suit's), a
+// Stop with it on and the Resume after it (neither), the key while Stopped (it does nothing: neither), the map's start
+// with it on (neither).
 // tls.AudioTest menu [Quit] (MainMenu; PIE or a package; clears the save slot): the menu's music (once, looping, again
 // after a travel back), the text scenes' lines and their interruption, New game (the music fades as the opening scene
 // opens), the prologue's terminals, doors and hatches, the arrival's hatch and exit door, area 1 (no music), Continue and
@@ -28,6 +31,7 @@
 #include "Area/AreaExit.h"
 #include "Area/AreaGenerator.h"
 #include "Audio/GameAudioSubsystem.h"
+#include "Debug/TestLidarCharacter.h"
 #include "Audio/StdMusicSubsystem.h"
 #include "Containers/Ticker.h"
 #include "Debug/NarrativeFixture.h"
@@ -827,6 +831,63 @@ namespace AudioDebug
 			Check(bAll, FString::Printf(TEXT("setup: map %s (act %d), every slot of Audio has its sound: %s"), *MapName(), Act(), *Slots));
 			Check(!E->IsManifested() && TS()->GetCumulativeStoppedSeconds() < 1.f, FString::Printf(TEXT("setup: the entity is dormant (stopped %.1f s)"), TS()->GetCumulativeStoppedSeconds()));
 			return 0.5f;
+		}));
+
+		// --- Brief 63: the flashlight's two sounds, only for the player's own key ---
+		S.Add(Do(TEXT("flashlight: the map's start, then the key"), []()
+		{
+			const ATestLidarCharacter* P = Cast<ATestLidarCharacter>(Pawn());
+			Check(P && P->IsFlashlightAvailable() && P->IsFlashlightOn() && Count(EGameSound::FlashlightOn) == 0 && Count(EGameSound::FlashlightOff) == 0,
+				FString::Printf(TEXT("flashlight: the map began with the flashlight on and asked for neither of its sounds (on %d, %d FlashlightOn, %d FlashlightOff)"),
+					P && P->IsFlashlightOn() ? 1 : 0, Count(EGameSound::FlashlightOn), Count(EGameSound::FlashlightOff)));
+			MarkRecord();
+			Check(TimeStateDebug::PressKey(W(), TimeStateDebug::BoundKey(W(), TEXT("FlashlightAction"))), TEXT("flashlight: the key pressed (off)"));
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("flashlight: off by the key"), []()
+		{
+			const ATestLidarCharacter* P = Cast<ATestLidarCharacter>(Pawn());
+			const TArray<FGameSoundRequest> Off = SinceOf(EGameSound::FlashlightOff);
+			Check(P && !P->IsFlashlightOn() && Off.Num() == 1 && !Off[0].bInWorld && Off[0].bHadSound && Count(EGameSound::FlashlightOn) == 0,
+				FString::Printf(TEXT("flashlight: the key switches it off and asks for FlashlightOff once, the suit's, and no FlashlightOn: %s"), *Describe(Since())));
+			MarkRecord();
+			TimeStateDebug::PressKey(W(), TimeStateDebug::BoundKey(W(), TEXT("FlashlightAction")));
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("flashlight: on by the key"), []()
+		{
+			const ATestLidarCharacter* P = Cast<ATestLidarCharacter>(Pawn());
+			const TArray<FGameSoundRequest> On = SinceOf(EGameSound::FlashlightOn);
+			Check(P && P->IsFlashlightOn() && On.Num() == 1 && !On[0].bInWorld && On[0].bHadSound && Count(EGameSound::FlashlightOff) == 0,
+				FString::Printf(TEXT("flashlight: the key switches it on and asks for FlashlightOn once, the suit's, and no FlashlightOff: %s"), *Describe(Since())));
+			MarkRecord();
+			StopTime();
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("flashlight: a Stop puts it out"), []()
+		{
+			const ATestLidarCharacter* P = Cast<ATestLidarCharacter>(Pawn());
+			Check(P && !P->IsFlashlightOn() && Count(EGameSound::FlashlightOn) == 0 && Count(EGameSound::FlashlightOff) == 0,
+				FString::Printf(TEXT("flashlight: a Stop with it on puts it out and asks for neither of its sounds: %s"), *Describe(Since())));
+			MarkRecord();
+			TimeStateDebug::PressKey(W(), TimeStateDebug::BoundKey(W(), TEXT("FlashlightAction")));
+			return 0.3f;
+		}));
+		S.Add(Do(TEXT("flashlight: the key while Stopped"), []()
+		{
+			const ATestLidarCharacter* P = Cast<ATestLidarCharacter>(Pawn());
+			Check(P && !P->IsFlashlightOn() && Count(EGameSound::FlashlightOn) == 0 && Count(EGameSound::FlashlightOff) == 0,
+				FString::Printf(TEXT("flashlight: the key while Stopped does nothing and asks for neither: %s"), *Describe(Since())));
+			MarkRecord();
+			ResumeTime();
+			return 0.4f;
+		}));
+		S.Add(Do(TEXT("flashlight: the Resume gives it back"), []()
+		{
+			const ATestLidarCharacter* P = Cast<ATestLidarCharacter>(Pawn());
+			Check(P && P->IsFlashlightOn() && Count(EGameSound::FlashlightOn) == 0 && Count(EGameSound::FlashlightOff) == 0,
+				FString::Printf(TEXT("flashlight: the Resume gives it back and asks for neither of its sounds: %s"), *Describe(Since())));
+			return 0.f;
 		}));
 
 		// --- Criterion 2: stopped time ---

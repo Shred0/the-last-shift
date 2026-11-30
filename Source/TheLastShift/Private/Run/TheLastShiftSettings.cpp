@@ -178,6 +178,7 @@ FHologramTuning UTheLastShiftSettings::GetHologramTuning() const
 	T.RouteNode4 = Node(Hologram.RouteNode4);
 	T.RouteNodeSize = FMath::Clamp(Hologram.RouteNodeSize, 2.f, 40.f);
 	T.RouteLineWidth = FMath::Clamp(Hologram.RouteLineWidth, 0.5f, 20.f);
+	T.RouteDrawSeconds = FMath::Clamp(Hologram.RouteDrawSeconds, 0.5f, 120.f);
 	T.BeamRods = FMath::Clamp(Hologram.BeamRods, 0, 32);
 	T.BeamRodRadius = FMath::Clamp(Hologram.BeamRodRadius, 0.f, 500.f);
 	T.BeamRodTop = FMath::Clamp(Hologram.BeamRodTop, 0.f, 300.f);

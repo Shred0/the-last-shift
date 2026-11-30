@@ -475,8 +475,9 @@ struct THELASTSHIFT_API FTravelProgressFractions
 
 /**
  * The twin structure's hologram in the prologue's monitor room: a cloud of points on an octahedron, in the scan colour,
- * that turns and whose points drift along its faces; the route drawn inside it by the briefing, in the entity's colour;
- * the beams that rise to it from its base's rods. The values live in Config/DefaultGame.ini.
+ * that turns and whose points drift along its faces; the route drawn inside it, in the entity's colour, from the home
+ * AI's first line of the briefing over RouteDrawSeconds; the beams that rise to it from its base's rods. The values live
+ * in Config/DefaultGame.ini.
  */
 USTRUCT(BlueprintType)
 struct THELASTSHIFT_API FHologramTuning
@@ -539,6 +540,15 @@ struct THELASTSHIFT_API FHologramTuning
 	/** Width of a route line (a stretched unlit cube). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hologram|Route", meta = (ClampMin = "0.5", ClampMax = "20.0", Units = "cm"))
 	float RouteLineWidth = 2.5f;
+
+	/**
+	 * Brief 63: the time the route takes to draw, from nothing to whole, linearly on the run's clock (the hologram's turn's
+	 * clock: still behind the pause menu, going on while Stopped and with the player out of the room), from the instant the
+	 * home AI's first row of the briefing starts to be typed. It reads nothing of the briefing's typing after that start.
+	 * 8.5 s: the time the route spent moving before, the briefing's rows and engineer lines typed at home's battery.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hologram|Route", meta = (ClampMin = "0.5", ClampMax = "120.0", Units = "s"))
+	float RouteDrawSeconds = 8.5f;
 
 	/** The vertical rods of the hologram's base the beams rise from (SM_HologramBase: 8), evenly round its pivot. 0: no beam. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hologram|Beams", meta = (ClampMin = "0", ClampMax = "32"))
@@ -951,6 +961,10 @@ enum class EGameSound : uint8
 	 * with the scene when it ends before it. The suit's: the same wherever the player stands.
 	 */
 	ParadiseAmbience,
+	/** Brief 63: the player's own key switches the flashlight on (ATestLidarCharacter::OnFlashlightSwitched); the suit's. */
+	FlashlightOn,
+	/** Brief 63: the player's own key switches the flashlight off; the suit's. */
+	FlashlightOff,
 	/** The main menu's looping track. */
 	MenuMusic,
 	Count UMETA(Hidden)
@@ -974,6 +988,8 @@ inline const TCHAR* LexToString(EGameSound Sound)
 	case EGameSound::Step: return TEXT("Step");
 	case EGameSound::Creak: return TEXT("Creak");
 	case EGameSound::ParadiseAmbience: return TEXT("ParadiseAmbience");
+	case EGameSound::FlashlightOn: return TEXT("FlashlightOn");
+	case EGameSound::FlashlightOff: return TEXT("FlashlightOff");
 	case EGameSound::MenuMusic: return TEXT("MenuMusic");
 	default: return TEXT("Unknown");
 	}
@@ -1049,6 +1065,17 @@ struct THELASTSHIFT_API FGameAudio
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
 	FGameSoundSlot ParadiseAmbience;
+
+	/**
+	 * Brief 63: the flashlight's two short sounds, the suit's (not spatialised, StdCore's SFX class): FlashlightOn when the
+	 * player's own key switches it on, FlashlightOff when it switches it off, once each time. Never when the game changes
+	 * it (a Stop putting it out, a Resume giving it back, a map that begins with it on) and never while it stays on.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
+	FGameSoundSlot FlashlightOn;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
+	FGameSoundSlot FlashlightOff;
 
 	/**
 	 * Brief 36B: the battery's hall's hum, one of the game's two ambiences (the other: the open spaces' creaks, Brief 54): one

@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Energy/PowerTerminal.h"
 #include "Prologue/HeldDoorWatch.h"
+#include "TextChannel/TextChannelComponent.h"
 #include "PrologueBriefingTerminal.generated.h"
 
 class UWorld;
@@ -46,14 +47,19 @@ public:
 	bool HasBriefingStarted() const { return bAsked; }
 
 	/**
-	 * The share of the briefing typed, 0 to 1: 0 until its first row starts to be typed, then the share of its text typed
-	 * out, each row weighted by its length, whatever the number or the length of the rows, the engineer's lines before its
-	 * rows (DT_EngineerLines) counted as rows of the briefing, by their length too; 1 once the briefing has been
-	 * said (at once when the group has no row). It never goes back (a row restarted by a Stop does not undo it). The
-	 * hologram draws its route by it.
+	 * Brief 63: the run's clock (UTimeStateSubsystem::GetRunSeconds) at the instant the home AI's first row of the briefing
+	 * started to be typed (-1: not yet). The engineer's lines before that row are not the home AI's: the start waits for
+	 * the row. A first row that leaves the queue without being typed (dropped at Silent, refused by a full queue) starts it
+	 * when it would have been typed: once it is no longer queued and the channel is typed out. A group with no row starts
+	 * it when the group is asked for; the briefing said by any other way (no text channel) starts it then, at the latest.
+	 * The hologram draws its route from it on its own clock (Hologram.RouteDrawSeconds); the terminal's wait does not read it.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Terminal")
-	float GetBriefingProgress01() const { return Progress; }
+	float GetRouteStartRunSeconds() const { return static_cast<float>(RouteStartRun); }
+
+	/** Brief 63: the home AI's first row of the briefing (None before the group is asked for, or with no row). */
+	UFUNCTION(BlueprintPure, Category = "Terminal")
+	FName GetFirstHomeRow() const { return FirstHomeRow; }
 
 	/** The run's clock when the terminal became usable (-1: not yet). */
 	UFUNCTION(BlueprintPure, Category = "Terminal", meta = (Units = "s"))
@@ -83,15 +89,20 @@ private:
 	void HandleLine(UWorld* World, FName Group);
 	void SetBriefed(const TCHAR* Why);
 
-	void UpdateProgress(const class UTextChannelComponent* Channel);
+	/** Brief 63: records the route's start (once) at the run's clock now. */
+	void StartRoute(const TCHAR* Why);
+	void UpdateRouteStart(const class UTextChannelComponent* Channel);
+
+	/** Brief 63: the channel starts to type a message: the home AI's first row of the briefing starts the route at that instant. */
+	UFUNCTION()
+	void HandleTypingStarted(FName RowName, ETextVoice Voice, bool bRestart);
+
+	TWeakObjectPtr<UTextChannelComponent> BoundChannel;
 
 	FDelegateHandle LineHandle;
 	FName LastRow;
-	/** The briefing's rows in order and their weights (their texts' lengths). */
-	TArray<FName> Rows;
-	TArray<float> Weights;
-	float TotalWeight = 0.f;
-	float Progress = 0.f;
+	FName FirstHomeRow;
+	double RouteStartRun = -1.0;
 	bool bAsked = false;
 	bool bLastRowSeen = false;
 	bool bBriefed = false;

@@ -6,6 +6,7 @@
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PawnMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInterface.h"
 #include "Narrative/NarrativeRows.h"
@@ -37,10 +38,9 @@ void APrologueBriefingTerminal::BeginPlay()
 	// Brief 31A: on the way home the hangar's terminal offers and takes nothing.
 	bReturnInert = URunSubsystem::IsReturnStateOf(GetWorld());
 	BriefedRun = -1.0;
-	Rows.Reset();
-	Weights.Reset();
-	TotalWeight = 0.f;
-	Progress = 0.f;
+	RouteStartRun = -1.0;
+	FirstHomeRow = NAME_None;
+	LastRow = NAME_None;
 	LineHandle = APrologueLineTrigger::OnAnyLine.AddUObject(this, &APrologueBriefingTerminal::HandleLine);
 	UE_LOG(LogTheLastShift, Log, TEXT("%s: %s (group %s)."), *GetName(), bReturnInert ? TEXT("the way home: offers nothing") : TEXT("waits for the briefing before it works"),
 		*BriefingGroup.ToString());
@@ -48,6 +48,11 @@ void APrologueBriefingTerminal::BeginPlay()
 
 void APrologueBriefingTerminal::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UTextChannelComponent* Channel = BoundChannel.Get())
+	{
+		Channel->OnTypingStarted.RemoveDynamic(this, &APrologueBriefingTerminal::HandleTypingStarted);
+	}
+	BoundChannel.Reset();
 	APrologueLineTrigger::OnAnyLine.Remove(LineHandle);
 	LineHandle.Reset();
 	Super::EndPlay(EndPlayReason);
@@ -60,44 +65,56 @@ void APrologueBriefingTerminal::HandleLine(UWorld* World, FName Group)
 		return;
 	}
 	bAsked = true;
+	// Brief 63: tick after the pawn's text channel and movement (a row starts in the channel's tick, or in a push from an
+	// overlap during the movement), so that the route's start is recorded in the frame its first row starts.
+	if (const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr; PC && PC->GetPawn())
+	{
+		APawn* Pawn = PC->GetPawn();
+		if (UTextChannelComponent* Channel = Pawn->FindComponentByClass<UTextChannelComponent>())
+		{
+			AddTickPrerequisiteComponent(Channel);
+			// The instant a message starts to be typed, wherever it starts (the channel's tick, a push from an overlap).
+			Channel->OnTypingStarted.AddUniqueDynamic(this, &APrologueBriefingTerminal::HandleTypingStarted);
+			BoundChannel = Channel;
+		}
+		if (UPawnMovementComponent* Movement = Pawn->GetMovementComponent())
+		{
+			AddTickPrerequisiteComponent(Movement);
+		}
+	}
 	const UDataTable* Table = UTheLastShiftSettings::Get()->LoadPrologueTable();
 	const UDataTable* Engineer = UTheLastShiftSettings::Get()->LoadEngineerLinesTable();
 	const TArray<FName> GroupRows = UHomeAIComponent::FindPrologueRows(Table, BriefingGroup);
-	Rows.Reset();
-	Weights.Reset();
-	TotalWeight = 0.f;
+	// The engineer's lines before a row of the briefing are said before it: the terminal waits for them with its last row.
 	int32 EngineerLines = 0;
 	for (const FName& RowName : GroupRows)
 	{
-		// The engineer's lines before a row of the briefing are said before it, so they are rows of the briefing too.
-		for (const FName& LineName : UTextChannelComponent::FindEngineerLines(Engineer, RowName))
-		{
-			const FEngineerLineRow* Line = Engineer->FindRow<FEngineerLineRow>(LineName, TEXT("Briefing"), false);
-			Rows.Add(LineName);
-			// A row's length is its text's without its marks: a mark is not typed.
-			Weights.Add(FMath::Max(1.f, Line ? static_cast<float>(UTextMarksLibrary::Strip(Line->Text.ToString()).Len()) : 1.f));
-			TotalWeight += Weights.Last();
-			++EngineerLines;
-		}
-		const FPrologueRow* Row = Table ? Table->FindRow<FPrologueRow>(RowName, TEXT("Briefing"), false) : nullptr;
-		Rows.Add(RowName);
-		Weights.Add(FMath::Max(1.f, Row ? static_cast<float>(UTextMarksLibrary::Strip(Row->Text.ToString()).Len()) : 1.f));
-		TotalWeight += Weights.Last();
+		EngineerLines += UTextChannelComponent::FindEngineerLines(Engineer, RowName).Num();
 	}
 	if (GroupRows.IsEmpty())
 	{
+		StartRoute(TEXT("the briefing group has no row"));
 		SetBriefed(TEXT("the briefing group has no row"));
 		return;
 	}
+	// Brief 63: the route starts with the home AI's first row of the group (its rows are the home AI's; the engineer's
+	// lines before it are not), by the group and the order, never by the words.
+	FirstHomeRow = GroupRows[0];
 	LastRow = GroupRows.Last();
-	UE_LOG(LogTheLastShift, Log, TEXT("%s: the briefing started (%d rows, %d engineer lines among them); works once %s is typed out."), *GetName(), Rows.Num(), EngineerLines,
-		*LastRow.ToString());
+	// Its typing may already have started, in the same instant, from the push that asked for the group.
+	if (const UTextChannelComponent* Channel = BoundChannel.Get(); Channel && Channel->GetCurrentRowName() == FirstHomeRow)
+	{
+		StartRoute(*FString::Printf(TEXT("%s started to be typed as the group was asked for"), *FirstHomeRow.ToString()));
+	}
+	UE_LOG(LogTheLastShift, Log, TEXT("%s: the briefing started (%d rows, %d engineer lines before them); the route starts with %s; works once %s is typed out."), *GetName(),
+		GroupRows.Num(), EngineerLines, *FirstHomeRow.ToString(), *LastRow.ToString());
 }
 
 void APrologueBriefingTerminal::SetBriefed(const TCHAR* Why)
 {
 	bBriefed = true;
-	Progress = 1.f;
+	// Brief 63: the briefing said starts the route at the latest (its first row was typed or left the queue before).
+	StartRoute(Why);
 	const UTimeStateSubsystem* TimeState = GetWorld() ? GetWorld()->GetSubsystem<UTimeStateSubsystem>() : nullptr;
 	BriefedRun = TimeState ? TimeState->GetRunSeconds() : -1.0;
 	UE_LOG(LogTheLastShift, Log, TEXT("%s: briefed (%s, run clock %.3f s): it works now."), *GetName(), Why, BriefedRun);
@@ -122,7 +139,7 @@ void APrologueBriefingTerminal::Tick(float DeltaSeconds)
 	// Brief 60: the hangar's door waits for the briefing: a player within the terminal's reach (where its prompt would show)
 	// while the channel still speaks is answered as at an exit's wall (the pawn's one place decides).
 	HeldDoor.Update(Pawn, !bReturnInert, IsInRange(Pawn), GetName());
-	UpdateProgress(Channel);
+	UpdateRouteStart(Channel);
 	bLastRowSeen |= Channel->GetCurrentRowName() == LastRow;
 	// The last row shown, or gone from the queue without being shown (dropped at Silent): what came before it is typed out.
 	if ((bLastRowSeen || !Channel->IsQueued(LastRow)) && Channel->IsTypedOut())
@@ -131,22 +148,41 @@ void APrologueBriefingTerminal::Tick(float DeltaSeconds)
 	}
 }
 
-void APrologueBriefingTerminal::UpdateProgress(const UTextChannelComponent* Channel)
+void APrologueBriefingTerminal::UpdateRouteStart(const UTextChannelComponent* Channel)
 {
-	// The row being typed, if it is one of the briefing's: the rows before it whole, and its own typed share.
-	const int32 Index = Rows.IndexOfByKey(Channel->GetCurrentRowName());
-	if (Index == INDEX_NONE || TotalWeight <= 0.f)
+	if (RouteStartRun >= 0.0 || FirstHomeRow.IsNone())
 	{
 		return;
 	}
-	const int32 Length = Channel->GetCurrentText().Len();
-	const float Share = Length > 0 ? FMath::Clamp(static_cast<float>(Channel->GetShownCells()) / Length, 0.f, 1.f) : 1.f;
-	float Done = 0.f;
-	for (int32 I = 0; I < Index; ++I)
+	// The home AI's first row being typed; or gone from the queue without being typed (dropped, refused) once what came
+	// before it is typed out: the instant it would have started.
+	if (Channel->GetCurrentRowName() == FirstHomeRow)
 	{
-		Done += Weights[I];
+		StartRoute(*FString::Printf(TEXT("%s starts to be typed"), *FirstHomeRow.ToString()));
 	}
-	Progress = FMath::Max(Progress, FMath::Clamp((Done + Weights[Index] * Share) / TotalWeight, 0.f, 1.f));
+	else if (!Channel->IsQueued(FirstHomeRow) && Channel->IsTypedOut())
+	{
+		StartRoute(*FString::Printf(TEXT("%s left the queue without being typed"), *FirstHomeRow.ToString()));
+	}
+}
+
+void APrologueBriefingTerminal::HandleTypingStarted(FName RowName, ETextVoice Voice, bool bRestart)
+{
+	if (!bRestart && !FirstHomeRow.IsNone() && RowName == FirstHomeRow)
+	{
+		StartRoute(*FString::Printf(TEXT("%s starts to be typed"), *FirstHomeRow.ToString()));
+	}
+}
+
+void APrologueBriefingTerminal::StartRoute(const TCHAR* Why)
+{
+	if (RouteStartRun >= 0.0)
+	{
+		return;
+	}
+	const UTimeStateSubsystem* TimeState = GetWorld() ? GetWorld()->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	RouteStartRun = TimeState ? TimeState->GetRunSeconds() : 0.0;
+	UE_LOG(LogTheLastShift, Log, TEXT("%s: the hologram's route starts (%s, run clock %.3f s)."), *GetName(), Why, RouteStartRun);
 }
 
 void APrologueBriefingTerminal::HandlePaid(APawn* InstigatorPawn)

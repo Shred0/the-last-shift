@@ -311,12 +311,16 @@ namespace PrologueDebug
 		float Progress = 0.f;
 		float PhaseMark = 0.f;
 
-		// Brief 22: the briefing's share, sampled every frame: when each line started and was typed out, and whether it went back.
+		// Brief 63 (Brief 22 before): the hologram's route, sampled every frame: its share when each line started and was typed
+		// out, whether it went back, and when it started on its own clock (the run's clock the terminal recorded).
 		TMap<FName, float> BriefAtStart;
 		TMap<FName, float> BriefAtTyped;
 		float LastBriefProgress = 0.f;
 		bool bBriefBack = false;
 		float BriefFinal = -1.f;
+		double RouteStartRun = -1.0;
+		double LastSampleRun = -1.0;
+		double MaxRunStep = 0.0;
 		int32 HomeMark = 0;
 		double StepOutToDoorNoLines = -1.0;
 	};
@@ -367,9 +371,9 @@ namespace PrologueDebug
 			GRun.LastRow = Row;
 			if (!Row.IsNone())
 			{
-				if (const APrologueBriefingTerminal* Brief = First<APrologueBriefingTerminal>(); Brief && Brief->HasBriefingStarted())
+				if (const APrologueHologram* Holo = First<APrologueHologram>(); Holo && First<APrologueBriefingTerminal>() && First<APrologueBriefingTerminal>()->HasBriefingStarted())
 				{
-					GRun.BriefAtStart.Add(Row, Brief->GetBriefingProgress01());
+					GRun.BriefAtStart.Add(Row, Holo->GetRouteProgress01());
 				}
 				GRun.Lines.Add({ Row, Map, Now, Time() ? Time()->GetRunSeconds() : -1.0, -1.0 });
 				Note(FString::Printf(TEXT("line %s started in %s"), *Row.ToString(), *Map));
@@ -380,22 +384,34 @@ namespace PrologueDebug
 			&& Text->GetShownCells() > 0 && Text->GetShownCells() >= Text->GetCurrentText().Len())
 		{
 			GRun.Lines.Last().TypedRun = Time() ? Time()->GetRunSeconds() : -1.0;
-			if (const APrologueBriefingTerminal* Brief = First<APrologueBriefingTerminal>(); Brief && Brief->HasBriefingStarted())
+			if (const APrologueHologram* Holo = First<APrologueHologram>(); Holo && First<APrologueBriefingTerminal>() && First<APrologueBriefingTerminal>()->HasBriefingStarted())
 			{
-				GRun.BriefAtTyped.Add(Row, Brief->GetBriefingProgress01());
+				GRun.BriefAtTyped.Add(Row, Holo->GetRouteProgress01());
 			}
 			Note(FString::Printf(TEXT("line %s typed out (run clock %.3f s)"), *Row.ToString(), GRun.Lines.Last().TypedRun));
 		}
-		// Brief 22: the briefing's share never goes back.
-		if (const APrologueBriefingTerminal* Brief = First<APrologueBriefingTerminal>(); Brief && Brief->HasBriefingStarted())
+		// Brief 63: the route's share never goes back; its start on its own clock; the largest step of the run's clock between two samples.
+		const APrologueBriefingTerminal* Brief = First<APrologueBriefingTerminal>();
+		const APrologueHologram* RouteHolo = First<APrologueHologram>();
+		if (Brief && RouteHolo && Brief->HasBriefingStarted())
 		{
-			const float P = Brief->GetBriefingProgress01();
+			const float P = RouteHolo->GetRouteProgress01();
 			GRun.bBriefBack |= P < GRun.LastBriefProgress - 1.e-5f;
 			GRun.LastBriefProgress = P;
 			if (Brief->IsBriefed() && GRun.BriefFinal < 0.f)
 			{
 				GRun.BriefFinal = P;
 			}
+			if (GRun.RouteStartRun < 0.0 && Brief->GetRouteStartRunSeconds() >= 0.f)
+			{
+				GRun.RouteStartRun = Brief->GetRouteStartRunSeconds();
+			}
+			const double RunNow = Time() ? Time()->GetRunSeconds() : -1.0;
+			if (GRun.LastSampleRun >= 0.0 && RunNow >= GRun.LastSampleRun)
+			{
+				GRun.MaxRunStep = FMath::Max(GRun.MaxRunStep, RunNow - GRun.LastSampleRun);
+			}
+			GRun.LastSampleRun = RunNow;
 		}
 		if (GRun.bWalking)
 		{
@@ -2418,11 +2434,13 @@ namespace PrologueDebug
 				GRun.bBriefBack = false;
 				GRun.LastBriefProgress = 0.f;
 				GRun.BriefFinal = -1.f;
+				GRun.RouteStartRun = GRun.LastSampleRun = -1.0;
+				GRun.MaxRunStep = 0.0;
 				GRun.HomeMark = GRun.Lines.Num();
 				return 0.f;
 			}));
 			AddSkipToArrival(S, L, {});
-			S.Add(Do(L + TEXT(": home: the lines and the briefing's share"), [L, bLines]()
+			S.Add(Do(L + TEXT(": home: the lines and the route's start"), [L, bLines]()
 			{
 				const FName E = NarrativeFixture::GetEngineerLineName(TEXT("Hologram_1"), 1);
 				FString HomeOnly;
@@ -2438,30 +2456,37 @@ namespace PrologueDebug
 				{
 					bAnyLine |= Row.StartsWith(TEXT("E_"), ESearchCase::CaseSensitive);
 				}
+				// Brief 63: the route starts with the home AI's first Hologram row, within a frame of its start, whatever comes
+				// before it; nothing of it during the engineer's line. (Brief 22 checked the share of the text typed instead.)
+				double HologramStart = -1.0;
+				for (int32 I = GRun.HomeMark; I < GRun.MapsAtMark && I < GRun.Lines.Num(); ++I)
+				{
+					if (GRun.Lines[I].Row == FName(TEXT("Hologram_1")))
+					{
+						HologramStart = GRun.Lines[I].StartRun;
+						break;
+					}
+				}
+				const double Frame = FMath::Max(GRun.MaxRunStep, 1.0 / 240.0);
+				const bool bStartsWithRow = HologramStart >= 0.0 && GRun.RouteStartRun >= 0.0 && FMath::Abs(GRun.RouteStartRun - HologramStart) <= Frame * 1.01 + 1.e-4;
 				if (bLines)
 				{
-					const float WE = static_cast<float>(NarrativeFixture::GetEngineerLineText(TEXT("Hologram_1"), 1).Len());
-					const float WH = static_cast<float>(NarrativeFixture::GetPrologueLineText(PrologueGroups::Hologram, 1).Len());
-					const float Want = WE / (WE + WH);
 					const float* AtStartE = GRun.BriefAtStart.Find(E);
 					const float* AtTypedE = GRun.BriefAtTyped.Find(E);
-					const float* AtStartH = GRun.BriefAtStart.Find(TEXT("Hologram_1"));
-					const float* AtTypedH = GRun.BriefAtTyped.Find(TEXT("Hologram_1"));
 					Check(HomeOnly.Contains(E.ToString() + TEXT(" Hologram_1")), FString::Printf(TEXT("%s: home: the engineer line before Hologram_1, then Hologram_1 (%s)"), *L, *HomeOnly));
 					Check(HangarAt == INDEX_NONE || (HangarAt > 0 && HomeRows[HangarAt - 1] == TEXT("E_Hangar_1_1")),
 						FString::Printf(TEXT("%s: home: the engineer line before Hangar_1, when Hangar_1 was said before the flight (%s)"), *L, *HomeOnly));
-					Check(AtStartE && *AtStartE <= 0.02f && AtTypedE && FMath::Abs(*AtTypedE - Want) <= 0.04f && AtStartH && *AtStartH >= *AtTypedE - 0.01f && AtTypedH && *AtTypedH >= 0.95f && GRun.BriefFinal == 1.f,
-						FString::Printf(TEXT("%s: the briefing's share counts the engineer line by its length: %.3f when it starts, %.3f when typed out (its share %.3f = %.0f / (%.0f + %.0f)), %.3f when Hologram_1 starts, %.3f when it is typed out (a frame behind), %.3f once said"),
-							*L, AtStartE ? *AtStartE : -1.f, AtTypedE ? *AtTypedE : -1.f, Want, WE, WE, WH, AtStartH ? *AtStartH : -1.f, AtTypedH ? *AtTypedH : -1.f, GRun.BriefFinal));
+					Check(AtStartE && *AtStartE == 0.f && AtTypedE && *AtTypedE == 0.f && bStartsWithRow,
+						FString::Printf(TEXT("%s: the route waits for the home AI's row: share %.3f when the engineer line starts, %.3f when it is typed out; it starts at run clock %.4f, Hologram_1 at %.4f (a frame: %.4f s)"),
+							*L, AtStartE ? *AtStartE : -1.f, AtTypedE ? *AtTypedE : -1.f, GRun.RouteStartRun, HologramStart, Frame));
 				}
 				else
 				{
-					const float* AtTypedH = GRun.BriefAtTyped.Find(TEXT("Hologram_1"));
-					Check(!bAnyLine && AtTypedH && *AtTypedH >= 0.95f && GRun.BriefFinal == 1.f,
-						FString::Printf(TEXT("%s: home: no engineer line; the share when Hologram_1 is typed out %.3f (a frame behind), whole once said (%.3f; %s)"), *L, AtTypedH ? *AtTypedH : -1.f,
-							GRun.BriefFinal, *HomeOnly));
+					Check(!bAnyLine && bStartsWithRow,
+						FString::Printf(TEXT("%s: home: no engineer line; the route starts with Hologram_1 (run clock %.4f, Hologram_1 at %.4f, a frame: %.4f s; %s)"), *L, GRun.RouteStartRun,
+							HologramStart, Frame, *HomeOnly));
 				}
-				Check(!GRun.bBriefBack, FString::Printf(TEXT("%s: the briefing's share never went back (last sampled %.3f)"), *L, GRun.LastBriefProgress));
+				Check(!GRun.bBriefBack, FString::Printf(TEXT("%s: the route's share never went back (last sampled %.3f)"), *L, GRun.LastBriefProgress));
 				return 0.f;
 			}));
 			S.Add(WaitFor(L + TEXT(": the exit door opens"), []() { return First<APrologueHatch>()->GetHatchState() == EPrologueHatchState::DoorOpened; }, 90.f, [L, bLines]()
