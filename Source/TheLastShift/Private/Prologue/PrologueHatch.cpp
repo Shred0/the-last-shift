@@ -229,6 +229,15 @@ void APrologueHatch::Tick(float DeltaSeconds)
 	LastRunSeconds = Now;
 	const bool bStill = TimeState && (TimeState->IsStopped() || TimeState->IsRunFrozen());
 	UpdateLightLines(Now);
+	// Brief 60: from the step out until the Door lines are said, the exit door waits for lines: a player at its shut panel
+	// while the channel still speaks is answered as at an exit's wall (the pawn's one place decides).
+	if (State == EPrologueHatchState::Closing || State == EPrologueHatchState::Closed || State == EPrologueHatchState::DoorLines)
+	{
+		const APlayerController* HeldPC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+		APawn* HeldPawn = HeldPC ? HeldPC->GetPawn() : nullptr;
+		HeldDoor.Update(HeldPawn, true, FHeldDoorWatch::IsPawnAtPanel(HeldPawn, ExitDoor, UTheLastShiftSettings::Get()->GetHeldDoorReachCm()),
+			FString::Printf(TEXT("%s (%s)"), *GetName(), *GetNameSafe(ExitDoor)));
+	}
 
 	switch (State)
 	{

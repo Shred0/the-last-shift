@@ -2,6 +2,7 @@
 
 #include "UI/FlashlightHintWidget.h"
 
+#include "Area/AreaExit.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "UI/StdUIStyle.h"
@@ -34,6 +35,7 @@ namespace FlashlightHintImpl
 		{
 		case EKeyHintKind::StopTime: return TEXT("Stop hint");
 		case EKeyHintKind::Scan: return TEXT("Scan hint");
+		case EKeyHintKind::SkipLine: return TEXT("Skip line hint");
 		default: return TEXT("Flashlight hint");
 		}
 	}
@@ -113,6 +115,7 @@ FText UFlashlightHintWidget::GetLabel() const
 	{
 	case EKeyHintKind::StopTime: return StopTimeLabel;
 	case EKeyHintKind::Scan: return ScanLabel;
+	case EKeyHintKind::SkipLine: return SkipLineLabel;
 	default: return Label;
 	}
 }
@@ -121,6 +124,11 @@ void UFlashlightHintWidget::Activate()
 {
 	if (HintState != EFlashlightHintState::Idle)
 	{
+		return;
+	}
+	if (Kind == EKeyHintKind::SkipLine)
+	{
+		NotifyHeldByLines();
 		return;
 	}
 	if (Kind != EKeyHintKind::Flashlight)
@@ -166,6 +174,11 @@ void UFlashlightHintWidget::Refresh()
 {
 	if (IsDesignTime())
 	{
+		return;
+	}
+	if (Kind == EKeyHintKind::SkipLine)
+	{
+		RefreshSkipHint();
 		return;
 	}
 	if (Kind != EKeyHintKind::Flashlight)
@@ -397,6 +410,90 @@ void UFlashlightHintWidget::NotifyScanFiredByKey()
 	RefreshKeyHint();
 }
 
+// --- Brief 60: the Skip line hint ---
+
+void UFlashlightHintWidget::NotifyHeldByLines()
+{
+	if (Kind != EKeyHintKind::SkipLine)
+	{
+		return;
+	}
+	const URunSubsystem* Run = URunSubsystem::Get(this);
+	if (Run && Run->HasUsedSkipLine())
+	{
+		if (HintState != EFlashlightHintState::Done)
+		{
+			HintState = EFlashlightHintState::Done;
+			UE_LOG(LogTheLastShift, Log, TEXT("Skip line hint: not shown, the player has already skipped a message with the key."));
+		}
+		RefreshSkipHint();
+		return;
+	}
+	if (HintState == EFlashlightHintState::Idle)
+	{
+		HintState = EFlashlightHintState::Active;
+		UE_LOG(LogTheLastShift, Log, TEXT("Skip line hint: active (the player is held while the channel still speaks)."));
+	}
+	RefreshSkipHint();
+}
+
+void UFlashlightHintWidget::RefreshSkipHint()
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		SetShown(false);
+		return;
+	}
+	const URunSubsystem* Run = URunSubsystem::Get(World);
+	if (Run && Run->HasUsedSkipLine() && HintState != EFlashlightHintState::Done)
+	{
+		HintState = EFlashlightHintState::Done;
+		UE_LOG(LogTheLastShift, Log, TEXT("Skip line hint: done, the player skipped a message with the key."));
+	}
+	if (HintState == EFlashlightHintState::Active && !AAreaExit::IsChannelSpeaking(World))
+	{
+		// Hidden once the channel has nothing left to say: shown again at the next hold.
+		HintState = EFlashlightHintState::Idle;
+		UE_LOG(LogTheLastShift, Log, TEXT("Skip line hint: hidden, the channel has nothing left to say."));
+	}
+	const UTimeStateSubsystem* TimeState = World->GetSubsystem<UTimeStateSubsystem>();
+	const bool bStopped = TimeState && TimeState->IsStopped();
+	const bool bShow = HintState == EFlashlightHintState::Active && !bStopped && !IsCovered() && !URunSubsystem::AreExitHoldAndHintsOffFor(World);
+	if (bShow)
+	{
+		PlaceAboveOtherHints();
+	}
+	SetShown(bShow);
+}
+
+void UFlashlightHintWidget::PlaceAboveOtherHints()
+{
+	// Just above another of the pawn's hints shown under it (the flashlight's in the arrival, the Stop hint in area 1), so
+	// that neither covers the other; in the hints' own place otherwise.
+	float Raise = 0.f;
+	if (const ATestLidarCharacter* Character = Cast<ATestLidarCharacter>(GetOwningPlayerPawn()))
+	{
+		for (const UFlashlightHintWidget* Other : { Character->GetFlashlightHint(), Character->GetStopHint(), Character->GetScanHint() })
+		{
+			const UBorder* OtherBorder = Other && Other != this && Other->IsShown() ? Other->GetHintBorder() : nullptr;
+			if (OtherBorder)
+			{
+				Raise = FMath::Max(Raise, static_cast<float>(OtherBorder->GetDesiredSize().Y) + FMath::Clamp(StackGap, 0.f, 100.f));
+			}
+		}
+	}
+	if (FMath::IsNearlyEqual(Raise, RaisedBy, 0.5f))
+	{
+		return;
+	}
+	RaisedBy = Raise;
+	if (UCanvasPanelSlot* CanvasSlot = Border_Hint ? Cast<UCanvasPanelSlot>(Border_Hint->Slot) : nullptr)
+	{
+		CanvasSlot->SetPosition(FVector2D(0.f, -(FMath::Clamp(BottomMargin, 0.f, 600.f) + RaisedBy)));
+	}
+}
+
 void UFlashlightHintWidget::ResetForTests()
 {
 	HintState = EFlashlightHintState::Idle;
@@ -407,6 +504,11 @@ void UFlashlightHintWidget::ResetForTests()
 	bTargetQueuedSeen = false;
 	FirstShownReal = -1.0;
 	SetShown(false);
+	if (Kind == EKeyHintKind::SkipLine && RaisedBy != 0.f)
+	{
+		RaisedBy = 0.f;
+		ApplyStyle();
+	}
 }
 
 void UFlashlightHintWidget::SetShown(bool bInShown)

@@ -34,7 +34,13 @@ enum class EKeyHintKind : uint8
 	/** The Stop/Resume key: area 1, after the row UTheLastShiftSettings::StopHintRow, until the first Stop. */
 	StopTime,
 	/** The Scan key: area 1, from the first end of a cooldown while Stopped, until the first scan fired with the key. */
-	Scan
+	Scan,
+	/**
+	 * Brief 60: the Skip line key: in every map, from the first time the player is held with lines still to be said (an
+	 * exit's wall or a held door of the prologue asks for the frame's blink), until the channel has nothing left to say;
+	 * again at the next hold; never again in the game session once the player has skipped a message with the key.
+	 */
+	SkipLine
 };
 
 /**
@@ -56,6 +62,14 @@ enum class EKeyHintKind : uint8
  *   (NotifyScanFiredByKey), never again. The Stop's automatic first scan does not count.
  * Both are hidden behind the pause menu, under a travel screen or a text scene and once the run is lost, and switched off
  * (never shown) while the tests' switch is off (URunSubsystem::AreExitHoldAndHintsOff).
+ *
+ * Brief 60: the fourth, SkipLine, shows the Skip line key, in every map: asked for when a hold answers the player
+ * (NotifyHeldByLines, from ATestLidarCharacter::NotifyHeldByLines: an exit's wall walked into, a held door of the prologue
+ * walked up to), shown in Normal time while the channel has something still to say, hidden when it has nothing left
+ * (and shown again at the next hold), and never again in the game session once a message has been skipped with the key
+ * (URunSubsystem::HasUsedSkipLine; completing a typing does not count). A hold met while Stopped shows it at the Resume if
+ * the channel still speaks. Hidden as the others are; switched off with them. When another hint is shown it stands just
+ * above it (StackGap), so that neither covers the other.
  */
 UCLASS()
 class THELASTSHIFT_API UFlashlightHintWidget : public UUserWidget
@@ -85,6 +99,12 @@ public:
 	/** Brief 58, the Scan hint: the player fired a scan with the key: done for the rest of the map. */
 	UFUNCTION(BlueprintCallable, Category = "Flashlight Hint")
 	void NotifyScanFiredByKey();
+
+	/**
+	 * Brief 60, the Skip line hint: a hold answers the player (the channel still speaks): shown from now in Normal time,
+	 * until the channel has nothing left to say, unless a message has been skipped with the key in this game session.
+	 */
+	void NotifyHeldByLines();
 
 	/** Brief 58, tests only: the hint as at the start of the map (Idle, nothing seen, no Stop). */
 	void ResetForTests();
@@ -141,6 +161,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flashlight Hint|Labels")
 	FText ScanLabel = NSLOCTEXT("TheLastShift", "HintScan", "Scan");
 
+	/** Brief 60: after the Skip line key. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flashlight Hint|Labels")
+	FText SkipLineLabel = NSLOCTEXT("TheLastShift", "HintSkipLine", "Skip line");
+
+	/** Brief 60: the space between the Skip line hint and another hint shown under it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flashlight Hint", meta = (ClampMin = "0.0", ClampMax = "100.0"))
+	float StackGap = 8.f;
+
+	/** Brief 60: how far the hint stands above its own place now (another hint shown under it; 0 otherwise). */
+	float GetRaisedBy() const { return RaisedBy; }
+
 	virtual bool Initialize() override;
 
 protected:
@@ -164,6 +195,10 @@ private:
 	void RefreshKeyHint();
 	/** The Stop hint's watch of the channel (Idle only). */
 	void WatchStopRow();
+	/** Brief 60: the Skip line hint's rule, every frame. */
+	void RefreshSkipHint();
+	/** Brief 60: stands just above another of the pawn's hints when one is shown, else in its own place. */
+	void PlaceAboveOtherHints();
 	/** Idle -> Active for the Stop and Scan hints (Done at once for the Stop hint after a Stop), logged. */
 	void ActivateKeyHint(const TCHAR* Why);
 	/** Area 1, and the tests' switch on. */
@@ -195,4 +230,6 @@ private:
 	FName TargetRow;
 	bool bTargetSeen = false;
 	bool bTargetQueuedSeen = false;
+	/** Brief 60: how far the panel is raised above BottomMargin now. */
+	float RaisedBy = 0.f;
 };

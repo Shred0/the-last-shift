@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Prologue/HeldDoorWatch.h"
 #include "PrologueReturn.generated.h"
 
 class AAreaExit;
@@ -48,6 +49,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPrologueReturnStateChanged, EProl
  * without being shown, dropped at Silent or refused by a full queue; at once when the group has no row) the door waits
  * ExitDoorDelaySeconds of Normal time and opens (powered, untimed). Every wait stands still while Stopped and behind the
  * pause menu. The times are the arrival's, owned by UTheLastShiftSettings.
+ *
+ * Brief 60: while the Landing lines are said (Landing), the way home's door is held: a player whose front comes within
+ * UTheLastShiftSettings::HeldDoorReachCm of its shut panel while the channel still speaks gets the exit's answer, the
+ * channel's frame blinks and the Skip line hint shows (FHeldDoorWatch).
  */
 UCLASS(Blueprintable)
 class THELASTSHIFT_API APrologueReturn : public AActor
@@ -138,6 +143,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Return", meta = (Units = "s"))
 	float GetDoorOpenedRunSeconds() const { return static_cast<float>(DoorOpenedRun); }
 
+	/** Brief 60: the way home's door's held-door watch (the blink and the Skip line hint while the Landing lines are said). */
+	const FHeldDoorWatch& GetHeldDoorWatch() const { return HeldDoor; }
+
 	UPROPERTY(BlueprintAssignable, Category = "Return")
 	FOnPrologueReturnStateChanged OnStateChanged;
 
@@ -171,4 +179,5 @@ private:
 	double SteppedOutRun = -1.0;
 	double LandingDoneRun = -1.0;
 	double DoorOpenedRun = -1.0;
+	FHeldDoorWatch HeldDoor;
 };

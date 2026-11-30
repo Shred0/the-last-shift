@@ -6,6 +6,7 @@
 #include "Area/AreaTypes.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Debug/TestLidarCharacter.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -273,7 +274,7 @@ void AAreaExit::UpdateHold()
 	}
 	const bool bHeld = IsHeldByLines();
 	const APlayerController* Controller = World->GetFirstPlayerController();
-	const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
+	APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
 	if (bHeld && !bHoldWallUp)
 	{
 		PlaceHoldWall();
@@ -307,10 +308,13 @@ void AAreaExit::UpdateHold()
 		{
 			bPawnAgainstWall = true;
 			++HoldBlinkRequests;
+			// Brief 60: the pawn's one place answers the hold (the channel's frame blinks, the Skip line hint is asked for).
 			UTextChannelComponent* Channel = Pawn->FindComponentByClass<UTextChannelComponent>();
-			const bool bStarted = Channel && Channel->BlinkFrame();
+			const bool bWasBlinking = Channel && Channel->IsFrameBlinking();
+			ATestLidarCharacter* Character = Cast<ATestLidarCharacter>(Pawn);
+			const bool bAnswered = Character ? Character->NotifyHeldByLines(GetName()) : (Channel && Channel->BlinkFrame());
 			UE_LOG(LogArea, Log, TEXT("%s: the player walked into the held exit's wall: the channel's frame %s."), *GetName(),
-				bStarted ? TEXT("blinks") : TEXT("already blinks"));
+				!bAnswered ? TEXT("does not blink (the hold was not answered)") : bWasBlinking ? TEXT("already blinks") : TEXT("blinks"));
 		}
 		else if (bPawnAgainstWall && (!bInSection || Gap > 30.f))
 		{

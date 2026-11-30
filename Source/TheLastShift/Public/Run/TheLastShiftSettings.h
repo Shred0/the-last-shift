@@ -1318,6 +1318,17 @@ public:
 	float GetExitHoldBlinksPerSecond() const { return FMath::Clamp(ExitHoldBlinksPerSecond, 0.5f, 15.f); }
 
 	/**
+	 * Brief 60: a door of the prologue's maps that opens by itself once a group's lines are said (the arrival's exit door,
+	 * the way home's door) answers a player whose front comes this close to its shut panel while the channel still speaks:
+	 * the channel's frame blinks and the Skip line hint shows (FHeldDoorWatch). A door opened from a terminal (home's
+	 * hangar door) answers at the terminal's own reach, where its prompt would show.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Suit", meta = (ClampMin = "10.0", ClampMax = "1000.0", Units = "cm"))
+	float HeldDoorReachCm = 150.f;
+
+	float GetHeldDoorReachCm() const { return FMath::Clamp(HeldDoorReachCm, 10.f, 1000.f); }
+
+	/**
 	 * The modelled body of the power terminals (SM_TerminalBody: 40 x 60 x 120 cm, pivot at its base centre, front +X, a
 	 * collision box of that size). The one owner of the reference: every terminal with bModelledBody shows it.
 	 */

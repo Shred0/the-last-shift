@@ -31,8 +31,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAreaExitEntered, APawn*, Pawn);
  * channel having nothing left to say, once the run is lost, with UTheLastShiftSettings::bExitHold off, with the exit
  * switched off and while the tests' switch is off (URunSubsystem::AreExitHoldAndHintsOff); a player inside or past the
  * exit then travels at once, in Normal time (an exit taken while Stopped is as Brief 53 has it). A wall never rises across
- * the pawn: it waits until the pawn has left its place. When the pawn walks into it, the channel's frame blinks
- * (UTextChannelComponent::BlinkFrame), once for each time it walks into it. The plan, the layout hash, the validation,
+ * the pawn: it waits until the pawn has left its place. When the pawn walks into it, the pawn's one place answers the
+ * hold (ATestLidarCharacter::NotifyHeldByLines, Brief 60: the channel's frame blinks and the Skip line hint is asked for),
+ * once for each time it walks into it. The plan, the layout hash, the validation,
  * the entity and the save know nothing of it.
  */
 UCLASS(Blueprintable)

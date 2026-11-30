@@ -4,24 +4,27 @@
 // values owned by ScanReveal in UTheLastShiftSettings and pushed by the scan director).
 //
 // The one place that switches the wave off for the tests: a hook that sees every console command before it runs
-// (FStaticSelfRegisteringExec: UEngine::Exec asks it before the console manager). The first tls.* command of a play session
+// (FStaticSelfRegisteringExec: UEngine::Exec asks it before the console manager). Every tls.* command of a play session
 // that is not one of the wave's own (tls.Scan.Reveal, tls.ScanRevealCheck) or the developer's tls.Entity.Show switches the
-// wave off for that session's game instance (UScanDirectorComponent::SetRevealOffForTests): every director pushes 0, 0 to its
+// wave off for that session's game instance, if it is on (the first such command, and again any later one after
+// tls.Scan.Reveal has put the session's values back) (UScanDirectorComponent::SetRevealOffForTests): every director pushes 0, 0 to its
 // lidar at once and before every scan, so every test sees a scan whole however it fires it (the director, tls.Key, the
 // lidar's Scan() directly). The session's values are not touched; they come back, logged, when the play session ends (and
 // with tls.Scan.Reveal).
 //
-// Brief 54: the same hook keeps the engineer's steps and the creaks out of every test's run: the first tls.* command of a play
+// Brief 54: the same hook keeps the engineer's steps and the creaks out of every test's run: every tls.* command of a play
 // session that is not one of theirs (tls.StepCheck, tls.Audio.Live) or one of the audio's developer commands (tls.Audio.Set,
 // .Report, .Play, .Record) or a way into a place to listen (tls.Run.Chamber, tls.Chamber.Battery, tls.Scan.Reveal,
-// tls.Entity.Show) switches them off for that session's game instance (UGameAudioSubsystem::SetStepsAndCreaksOff). Nothing
-// else changes; they come back with the next play session, or with tls.Audio.Live 1.
+// tls.Entity.Show) switches them off for that session's game instance (UGameAudioSubsystem::SetStepsAndCreaksOff), if they
+// are on. Nothing else changes; they come back with the next play session, or with tls.Audio.Live 1 (until the next such command).
 //
-// Brief 58: the same hook keeps the exits' hold while a line is said and the Stop and Scan hints out of every test's run: the
-// first tls.* command of a play session that is not tls.KeyHintCheck, tls.HoldAndHints.Live or one of the developer's
-// commands above (tls.Audio.Live, .Set, .Report, .Play, .Record, tls.Run.Chamber, tls.Chamber.Battery, tls.Scan.Reveal,
-// tls.Entity.Show) switches them off for that session's game instance (URunSubsystem::SetExitHoldAndHintsOff); they come back
-// with the next play session, or with tls.HoldAndHints.Live 1. tls.ExitCheck switches the hold on for its own cases.
+// Brief 58: the same hook keeps the exits' hold while a line is said and the Stop and Scan hints out of every test's run
+// (Brief 60: and the held doors' blink and the Skip line hint): every tls.* command of a play session that is not
+// tls.KeyHintCheck, tls.SkipLineCheck, tls.HoldAndHints.Live or one of the developer's commands above (tls.Audio.Live, .Set,
+// .Report, .Play, .Record, tls.Run.Chamber, tls.Chamber.Battery, tls.Scan.Reveal, tls.Entity.Show) switches them off for
+// that session's game instance (URunSubsystem::SetExitHoldAndHintsOff), if they are on; they come back with the next play
+// session, or with tls.HoldAndHints.Live 1 (until the next such command). tls.ExitCheck switches the hold on for its own
+// cases. The Skip line key itself is never switched off.
 //
 // tls.Scan.Reveal [Seconds] sets the wave's time for the session, from the next scan (no argument: logs it with the range,
 // the speed and its ini line; 0: off). tls.ScanRevealCheck (an area map, PIE; Area1_Hull in the report): the player down a
@@ -170,7 +173,7 @@ namespace ScanRevealDebug
 	 */
 	static bool IsExemptForHoldAndHints(const FString& Name)
 	{
-		static const TCHAR* Exempt[] = { TEXT("tls.KeyHintCheck"), TEXT("tls.HoldAndHints.Live"), TEXT("tls.Audio.Live"), TEXT("tls.Audio.Set"),
+		static const TCHAR* Exempt[] = { TEXT("tls.KeyHintCheck"), TEXT("tls.SkipLineCheck"), TEXT("tls.HoldAndHints.Live"), TEXT("tls.Audio.Live"), TEXT("tls.Audio.Set"),
 			TEXT("tls.Audio.Report"), TEXT("tls.Audio.Play"), TEXT("tls.Audio.Record"), TEXT("tls.Run.Chamber"), TEXT("tls.Chamber.Battery"),
 			TEXT("tls.Scan.Reveal"), TEXT("tls.Entity.Show") };
 		for (const TCHAR* E : Exempt)
@@ -221,11 +224,12 @@ namespace ScanRevealDebug
 
 static FStaticSelfRegisteringExec GTlsScanRevealTestHook(&ScanRevealDebug::HookExec);
 
-// Brief 58: tls.HoldAndHints.Live [0|1]: the exits' hold while a line is said and the Stop and Scan hints on (1) or off (0)
-// for this play session (no argument: logs them). The hook switches them off at a play session's first other tls.* command.
+// Brief 58: tls.HoldAndHints.Live [0|1]: the exits' hold while a line is said, the held doors' blink (Brief 60) and the
+// Stop, Scan and Skip line hints on (1) or off (0) for this play session (no argument: logs them). The hook switches them
+// off again at the play session's next other tls.* command.
 static FAutoConsoleCommandWithWorldAndArgs GTlsHoldAndHintsLiveCommand(
 	TEXT("tls.HoldAndHints.Live"),
-	TEXT("tls.HoldAndHints.Live [0|1]: the exits' hold while a line is said and the Stop and Scan hints on or off for this play session (no argument: logs them)."),
+	TEXT("tls.HoldAndHints.Live [0|1]: the exits' hold while a line is said, the held doors' blink and the Stop, Scan and Skip line hints on or off for this play session (no argument: logs them)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		UWorld* Game = World && World->IsGameWorld() ? World : TimeStateDebug::ResolveGameWorld(nullptr);
@@ -240,9 +244,9 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsHoldAndHintsLiveCommand(
 			Run->SetExitHoldAndHintsOff(!FCString::ToBool(*Args[0]), TEXT("tls.HoldAndHints.Live"));
 		}
 		const UTheLastShiftSettings* S = UTheLastShiftSettings::Get();
-		UE_LOG(LogTheLastShift, Log, TEXT("tls.HoldAndHints.Live: the exits' hold and the Stop and Scan hints are %s for this play session (bExitHold=%s, StopHintRow=%s, ExitHoldBlinkSeconds=%.2f, ExitHoldBlinksPerSecond=%.2f)."),
+		UE_LOG(LogTheLastShift, Log, TEXT("tls.HoldAndHints.Live: the exits' hold, the held doors' blink and the Stop, Scan and Skip line hints are %s for this play session (bExitHold=%s, StopHintRow=%s, ExitHoldBlinkSeconds=%.2f, ExitHoldBlinksPerSecond=%.2f, HeldDoorReachCm=%.0f)."),
 			Run->AreExitHoldAndHintsOff() ? TEXT("off") : TEXT("on"), S->bExitHold ? TEXT("True") : TEXT("False"), *S->StopHintRow.ToString(), S->GetExitHoldBlinkSeconds(),
-			S->GetExitHoldBlinksPerSecond());
+			S->GetExitHoldBlinksPerSecond(), S->GetHeldDoorReachCm());
 	}));
 
 namespace ScanRevealDebug

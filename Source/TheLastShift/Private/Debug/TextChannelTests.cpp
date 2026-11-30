@@ -630,6 +630,131 @@ bool FTextChannelEngineerLinesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// --- The Skip line key (Brief 60): one step a press, on the channel alone ---
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTextChannelSkipLineTest, "TheLastShift.TextChannel.SkipLine", TextChannelTests::Flags)
+
+bool FTextChannelSkipLineTest::RunTest(const FString& Parameters)
+{
+	using namespace TextChannelTests;
+	UDataTable* Table = NewObject<UDataTable>(GetTransientPackage());
+	Table->RowStruct = FAIMessageRow::StaticStruct();
+	Table->AddRow(TEXT("A1_AreaStart_1"), MakeRow(ETextTrigger::AreaStart, 1, 1, TEXT("The first start line of the fixture, long enough to be typed for a while.")));
+	Table->AddRow(TEXT("A1_AreaStart_2"), MakeRow(ETextTrigger::AreaStart, 1, 2, TEXT("The second start line of the fixture, after the line said before it.")));
+	Table->AddRow(TEXT("A1_AreaStart_3"), MakeRow(ETextTrigger::AreaStart, 1, 3, TEXT("The third start line of the fixture, the last one of the queue.")));
+	UDataTable* Lines = NewObject<UDataTable>(GetTransientPackage());
+	Lines->RowStruct = FEngineerLineRow::StaticStruct();
+	FEngineerLineRow Line;
+	Line.Before = TEXT("A1_AreaStart_2");
+	Line.Order = 1;
+	Line.Text = FText::FromString(TEXT("The engineer line before the second start line of the fixture."));
+	Lines->AddRow(TEXT("E_A1_AreaStart_2_1"), Line);
+	UDataTable* Twin = NewObject<UDataTable>(GetTransientPackage());
+	Twin->RowStruct = FTwinAIRow::StaticStruct();
+	for (int32 RowOrder = 1; RowOrder <= 2; ++RowOrder)
+	{
+		FTwinAIRow Row;
+		Row.Part = 1;
+		Row.Order = RowOrder;
+		Row.Text = FText::FromString(FString::Printf(TEXT("Fixture twin part one, row %d, a neutral text of about seventy characters."), RowOrder));
+		Twin->AddRow(FName(*FString::Printf(TEXT("T_1_%d"), RowOrder)), Row);
+	}
+
+	UTextChannelComponent* Channel = NewChannel();
+	Channel->SetMessageTable(Table);
+	Channel->SetEngineerTable(Lines);
+	Channel->SetTwinTable(Twin);
+	TStrongObjectPtr<UTlsTextTestListener> Listener(NewObject<UTlsTextTestListener>());
+	Listener->Bind(Channel);
+	auto Advance = [&](double Seconds) { RunUntil(Channel, Listener.Get(), []() { return false; }, Seconds); };
+	auto Order = [&]() { return FString::JoinBy(Listener->Started, TEXT(","), [](const FName& N) { return N.ToString(); }); };
+	auto Finished = [&]() { return FString::JoinBy(Listener->Finished, TEXT(","), [](const FName& N) { return N.ToString(); }); };
+
+	TestTrue(TEXT("Nothing on the channel: the key does nothing"), Channel->SkipStep() == ETextSkipStep::None);
+	TestEqual(TEXT("Three rows queued"), Channel->PushSequence(ETextTrigger::AreaStart, 1, Context(1.0)), 3);
+	Advance(0.5);
+	const int32 FullLength = Channel->GetCurrentText().Len();
+	TestTrue(TEXT("The first row is being typed"), Channel->GetCurrentRowName() == TEXT("A1_AreaStart_1") && !Channel->IsCurrentTypedOut()
+		&& Channel->GetShownCells() > 0 && Channel->GetShownCells() < FullLength);
+
+	// A typing completed: the whole text at once, not ended, held for its own time from the key.
+	TestTrue(TEXT("While typed: the key completes it"), Channel->SkipStep() == ETextSkipStep::Completed);
+	TestTrue(TEXT("Completed: the whole text shown, the row not ended, typed out"), Channel->GetVisibleText() == Channel->GetCurrentText()
+		&& Channel->GetShownCells() == FullLength && Channel->GetCurrentRowName() == TEXT("A1_AreaStart_1") && Channel->IsCurrentTypedOut()
+		&& Listener->Finished.Num() == 0);
+	const double CompletedAt = Listener->Clock;
+	RunUntil(Channel, Listener.Get(), [&]() { return Listener->Finished.Num() > 0; }, 30.0);
+	const double Held = Listener->Clock - CompletedAt;
+	TestTrue(FString::Printf(TEXT("Completed: held for its own time from the key (%.3f s, expected %.3f s)"), Held, Channel->GetHoldSecondsFor(FullLength)),
+		FMath::Abs(Held - Channel->GetHoldSecondsFor(FullLength)) <= 2.0 * Tick);
+
+	// The engineer's line before the second row: two presses pass it, the row follows.
+	RunUntil(Channel, Listener.Get(), [&]() { return Channel->GetCurrentRowName() == TEXT("E_A1_AreaStart_2_1"); }, 5.0);
+	Advance(0.2);
+	TestTrue(TEXT("The engineer's line: the first press completes it"), Channel->GetCurrentVoice() == ETextVoice::Engineer && Channel->SkipStep() == ETextSkipStep::Completed);
+	TestTrue(TEXT("The engineer's line: the second press skips it"), Channel->SkipStep() == ETextSkipStep::Skipped);
+	TestTrue(TEXT("Skipped: the next row of the queue has started at once, no gap, its first character shown with the key"), Channel->GetCurrentRowName() == TEXT("A1_AreaStart_2")
+		&& Channel->GetShownCells() == 1 && Channel->GetVisibleText() == Channel->GetCurrentText().Left(1) && !Channel->IsCurrentTypedOut()
+		&& Channel->GetCurrentVoice() == ETextVoice::Home);
+	TestEqual(TEXT("Skipped: ended as at the end of its hold (finished events in order)"), Finished(), FString(TEXT("A1_AreaStart_1,E_A1_AreaStart_2_1")));
+
+	// One step a press: completing never skips; the second row typed at its own speed after a skip.
+	const double TypingStart = Listener->Clock;
+	RunUntil(Channel, Listener.Get(), [&]() { return Channel->IsCurrentTypedOut(); }, 30.0);
+	const double Typing = Listener->Clock - TypingStart;
+	// Its first character came with the key; the rest at its own speed.
+	const double Expected = (Channel->GetCurrentText().Len() - 1) / static_cast<double>(Channel->GetCharsPerSecond(1.0));
+	TestTrue(FString::Printf(TEXT("After a skip the rest of the next row is typed at its own speed (%.3f s, expected %.3f s)"), Typing, Expected),
+		FMath::Abs(Typing - Expected) <= 2.0 * Tick);
+	TestTrue(TEXT("Typed out by itself: the key skips it"), Channel->SkipStep() == ETextSkipStep::Skipped && Channel->GetCurrentRowName() == TEXT("A1_AreaStart_3"));
+
+	// Suspended (Stopped, the pause menu, a travel screen, a lost run): nothing; then said from its first character.
+	Advance(0.3);
+	Channel->SetSuspended(true);
+	TestTrue(TEXT("Suspended: the key does nothing"), Channel->SkipStep() == ETextSkipStep::None && Channel->GetCurrentRowName() == TEXT("A1_AreaStart_3"));
+	Channel->SetSuspended(false);
+	TestTrue(TEXT("After the suspension the row restarts from its first character"), Channel->GetShownCells() == 0 && !Channel->IsCurrentTypedOut());
+	TestTrue(TEXT("The last row: completed"), Channel->SkipStep() == ETextSkipStep::Completed);
+	TestTrue(TEXT("The last row: skipped, and the channel has nothing left to say"), Channel->SkipStep() == ETextSkipStep::Skipped && !Channel->IsBusy() && Channel->IsTypedOut());
+	TestTrue(TEXT("Nothing left: the key does nothing"), Channel->SkipStep() == ETextSkipStep::None);
+	// The queue empty at the skip: a message pushed later starts as on an empty channel (no rest of a gap waited).
+	Channel->PushText(TEXT("A neutral text pushed after the skip."), Context(1.0), TEXT("Fx_Skip_Later"));
+	TestTrue(TEXT("A message pushed after a skip that emptied the channel starts at once, from its first character"),
+		Channel->GetCurrentRowName() == TEXT("Fx_Skip_Later") && Channel->GetShownCells() == 0);
+	RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 30.0);
+	TestEqual(TEXT("Every row said once, in order"), Order(), FString(TEXT("A1_AreaStart_1,E_A1_AreaStart_2_1,A1_AreaStart_2,A1_AreaStart_3,Fx_Skip_Later")));
+
+	// Between two messages (the gap): nothing.
+	Listener->Reset();
+	Channel->PushText(TEXT("A first neutral text of the fixture."), Context(1.0), TEXT("Fx_Skip_1"));
+	Channel->PushText(TEXT("A second neutral text of the fixture."), Context(1.0), TEXT("Fx_Skip_2"));
+	RunUntil(Channel, Listener.Get(), [&]() { return Listener->Finished.Num() > 0; }, 30.0);
+	TestTrue(TEXT("In the gap between two messages the key does nothing"), Channel->SkipStep() == ETextSkipStep::None && Channel->IsBusy());
+	// A row that ends by itself: the next starts after the gap, as before.
+	const double GapStart = Listener->Clock;
+	RunUntil(Channel, Listener.Get(), [&]() { return Channel->GetCurrentRowName() == TEXT("Fx_Skip_2"); }, 5.0);
+	const double Gap = Listener->Clock - GapStart;
+	TestTrue(FString::Printf(TEXT("After a row that ends by itself the next starts after the gap (%.3f s, expected %.3f s)"), Gap, Channel->GapSeconds),
+		FMath::Abs(Gap - Channel->GapSeconds) <= 2.0 * Tick);
+	RunUntil(Channel, Listener.Get(), [&]() { return !Channel->IsBusy(); }, 30.0);
+
+	// The twin AI: its translation whole at the completion.
+	Listener->Reset();
+	TestEqual(TEXT("The twin AI's part queued"), Channel->PushTwinPart(1), 2);
+	// After the gap that follows the last message, it starts; then a little of its typing.
+	RunUntil(Channel, Listener.Get(), [&]() { return Channel->GetCurrentVoice() == ETextVoice::Twin && Channel->GetShownCells() > 0; }, 5.0);
+	Advance(0.3);
+	const int32 TwinLength = Channel->GetCurrentText().Len();
+	TestTrue(TEXT("The twin AI's row is being typed, its translation behind"), Channel->GetCurrentVoice() == ETextVoice::Twin && Channel->GetTranslatedCells() < TwinLength);
+	TestTrue(TEXT("The twin AI: completed"), Channel->SkipStep() == ETextSkipStep::Completed);
+	TestTrue(FString::Printf(TEXT("The twin AI: every barcode shown and every cell translated (%d, %d of %d), typed out"), Channel->GetShownCells(), Channel->GetTranslatedCells(), TwinLength),
+		Channel->GetShownCells() == TwinLength && Channel->GetTranslatedCells() == TwinLength && Channel->IsCurrentTypedOut());
+	TestTrue(TEXT("The twin AI: skipped, its next row starts at once, its first cell shown with the key"), Channel->SkipStep() == ETextSkipStep::Skipped
+		&& Channel->GetCurrentRowName() == TEXT("T_1_2") && Channel->GetShownCells() == 1);
+	Listener->Unbind();
+	return true;
+}
+
 // --- Structure of the narrative CSV files (Brief 7): never their wording, their number or their length ---
 
 #if WITH_EDITOR

@@ -112,13 +112,16 @@ void APrologueBriefingTerminal::Tick(float DeltaSeconds)
 		return;
 	}
 	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
-	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	APawn* Pawn = PC ? PC->GetPawn() : nullptr;
 	const UTextChannelComponent* Channel = Pawn ? Pawn->FindComponentByClass<UTextChannelComponent>() : nullptr;
 	if (!Channel)
 	{
 		SetBriefed(TEXT("no text channel"));
 		return;
 	}
+	// Brief 60: the hangar's door waits for the briefing: a player within the terminal's reach (where its prompt would show)
+	// while the channel still speaks is answered as at an exit's wall (the pawn's one place decides).
+	HeldDoor.Update(Pawn, !bReturnInert, IsInRange(Pawn), GetName());
 	UpdateProgress(Channel);
 	bLastRowSeen |= Channel->GetCurrentRowName() == LastRow;
 	// The last row shown, or gone from the queue without being shown (dropped at Silent): what came before it is typed out.

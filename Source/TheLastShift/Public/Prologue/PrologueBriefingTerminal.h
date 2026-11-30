@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Energy/PowerTerminal.h"
+#include "Prologue/HeldDoorWatch.h"
 #include "PrologueBriefingTerminal.generated.h"
 
 class UWorld;
@@ -19,6 +20,10 @@ class UWorld;
  * Before that it takes no payment and offers none: no Interact prompt, and an Interact does nothing. It shows in scans
  * in the interactable colour in every state, like any terminal. Once paid it offers nothing again (its door closes
  * behind the player and stays closed). Brief 31A: in the home map's return state it offers and takes nothing.
+ *
+ * Brief 60: while it waits for the briefing (asked for, not yet said) the hangar's door is held: a player within the
+ * terminal's reach (IsInRange, where its prompt would show) while the channel still speaks gets the exit's answer, the
+ * channel's frame blinks and the Skip line hint shows (FHeldDoorWatch).
  */
 UCLASS(Blueprintable)
 class THELASTSHIFT_API APrologueBriefingTerminal : public APowerTerminal
@@ -65,6 +70,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Terminal")
 	bool IsInertOnReturn() const { return bReturnInert; }
 
+	/** Brief 60: the held door's watch (the blink and the Skip line hint while the briefing is said). */
+	const FHeldDoorWatch& GetHeldDoorWatch() const { return HeldDoor; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -90,4 +98,5 @@ private:
 	bool bPaid = false;
 	bool bReturnInert = false;
 	double BriefedRun = -1.0;
+	FHeldDoorWatch HeldDoor;
 };

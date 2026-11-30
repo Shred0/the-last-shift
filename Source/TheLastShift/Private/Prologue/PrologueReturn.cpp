@@ -287,6 +287,10 @@ void APrologueReturn::Tick(float DeltaSeconds)
 		break;
 	}
 	case EPrologueReturnState::Landing:
+		// Brief 60: the way home's door waits for the Landing lines: a player at its shut panel while the channel still speaks
+		// is answered as at an exit's wall (the pawn's one place decides).
+		HeldDoor.Update(Pawn, true, FHeldDoorWatch::IsPawnAtPanel(Pawn, HomeDoor, UTheLastShiftSettings::Get()->GetHeldDoorReachCm()),
+			FString::Printf(TEXT("%s (%s)"), *GetName(), *GetNameSafe(HomeDoor)));
 		UpdateLanding(Now);
 		break;
 	case EPrologueReturnState::DoorDelay:

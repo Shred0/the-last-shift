@@ -37,6 +37,18 @@ enum class ETextVoice : uint8
 	Engineer
 };
 
+/** Brief 60: what one press of the Skip line key did to the channel's current message (UTextChannelComponent::SkipStep). */
+UENUM(BlueprintType)
+enum class ETextSkipStep : uint8
+{
+	/** Nothing: the channel suspended (Stopped, the pause menu, a travel screen, a lost run), between two messages or empty. */
+	None,
+	/** The message being typed is shown whole at once, then held for its own time. */
+	Completed,
+	/** The message typed out is ended at once; the next one of the queue starts from its first character. */
+	Skipped
+};
+
 /** A message starts to be typed from its first character: its first start (bRestart false) or a restart after a suspension. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnTextTypingStarted, FName, RowName, ETextVoice, Voice, bool, bRestart);
 
@@ -180,6 +192,20 @@ public:
 
 	/** Advances the channel by DeltaSeconds of real time (the tick calls it). */
 	void AdvanceSeconds(float DeltaSeconds);
+
+	/**
+	 * Brief 60: one step of the Skip line key on the current message, of every voice. While it is being typed it is
+	 * completed (Completed): its whole text shown at once, as it stands at the end of its typing (the text of its level, a
+	 * twin AI's part with its translation whole), then held for its own hold, counted from now, as a message typed out is
+	 * held. Once it is typed out (by itself or by the key) it is skipped (Skipped): it ends at once, as at the end of its
+	 * hold, and the next message of the queue starts now from its first character, at its own speed (no gap). A message
+	 * completed or skipped counts as said, whole: what waits for a message to be typed out (IsTypedOut, IsCurrentTypedOut)
+	 * gets it at the completion, what waits for it to end gets it at the skip, in the same order as without the key. Nothing
+	 * (None) while the channel is suspended (time Stopped, the pause menu, a travel screen, a lost run: a message waiting for
+	 * Normal time is said from its first character after it), between two messages, or with nothing on the channel.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "TextChannel")
+	ETextSkipStep SkipStep();
 
 	// --- Queries ---
 

@@ -570,6 +570,54 @@ void UTextChannelComponent::AdvanceSeconds(float DeltaSeconds)
 	}
 }
 
+ETextSkipStep UTextChannelComponent::SkipStep()
+{
+	// Nothing while suspended (Stopped, the pause menu, a travel screen, a lost run), between two messages or with none.
+	if (bSuspended || !bHasCurrent)
+	{
+		return ETextSkipStep::None;
+	}
+	if (Phase == EPhase::Typing)
+	{
+		// The whole text at once, as it stands at the end of its typing (the twin AI's translation whole too), then held for
+		// its own time from now, as a message typed out is.
+		const int32 Length = Typewriter.GetText().Len();
+		Typewriter.Advance(static_cast<float>(Typewriter.GetTypingSeconds()) + 1.f);
+		if (Current.Voice == ETextVoice::Twin)
+		{
+			const double Speed = FMath::Max(static_cast<double>(Typewriter.GetCharsPerSecond()), 1.0);
+			TwinElapsed = FMath::Max(TwinElapsed, (Length + FMath::Max(TwinLag, 0) + 1) / Speed);
+		}
+		BroadcastText();
+		Phase = EPhase::Holding;
+		PhaseLeft = GetHoldSecondsFor(Length);
+		UE_LOG(LogTextChannel, Log, TEXT("%s: message '%s' completed by the Skip line key (%d characters), held %.2f s."), *GetNameSafe(GetOwner()), *Current.RowName.ToString(),
+			Length, PhaseLeft);
+		return ETextSkipStep::Completed;
+	}
+	if (Phase == EPhase::Holding)
+	{
+		// Ended at once, as at the end of its hold, and the next one starts now from its first character (no gap).
+		UE_LOG(LogTextChannel, Log, TEXT("%s: message '%s' skipped by the Skip line key."), *GetNameSafe(GetOwner()), *Current.RowName.ToString());
+		FinishCurrent();
+		Phase = EPhase::Idle;
+		PhaseLeft = 0.f;
+		StartNext();
+		// No rest after a skip by the key: the gap is not waited, and the next message shows its first character at once (the
+		// rest typed at its own speed). The gap after a message that ends by itself is unchanged; with nothing queued the
+		// channel is idle, so a message pushed later starts as on an empty channel.
+		if (bHasCurrent && Phase == EPhase::Typing)
+		{
+			const float OneChar = 1.f / FMath::Max(Typewriter.GetCharsPerSecond(), 1.f);
+			Typewriter.Advance(OneChar);
+			TwinElapsed += OneChar;
+			BroadcastText();
+		}
+		return ETextSkipStep::Skipped;
+	}
+	return ETextSkipStep::None;
+}
+
 void UTextChannelComponent::SetSuspended(bool bInSuspended)
 {
 	if (bSuspended == bInSuspended)

@@ -241,6 +241,20 @@ public:
 	/** For a world: the switch of its game instance's run (false without one). */
 	static bool AreExitHoldAndHintsOffFor(const UObject* WorldContext);
 
+	// --- The Skip line key (Brief 60) ---
+
+	/**
+	 * The player has skipped a message with the Skip line key (not only completed one) in this game session: the Skip line
+	 * hint never shows again until the game is started again. Not saved, never in a snapshot.
+	 */
+	void MarkSkipLineUsed();
+
+	UFUNCTION(BlueprintPure, Category = "Run|Suit")
+	bool HasUsedSkipLine() const { return bSkipLineUsed; }
+
+	/** Tests only: as at the start of the game (the hint may show again). */
+	void ResetSkipLineUsedForTests() { bSkipLineUsed = false; }
+
 	// --- The entity ---
 
 	/** The entity has been found in this run: its points show in ScanColors.Entity, before that in ScanColors.Scan. */
@@ -371,6 +385,8 @@ public:
 
 private:
 	bool bExitHoldAndHintsOff = false;
+	/** Brief 60: a message skipped with the Skip line key in this game session. */
+	bool bSkipLineUsed = false;
 
 	bool TravelTo(const TSoftObjectPtr<UWorld>& Level, bool bMainMenu, const FString& What);
 

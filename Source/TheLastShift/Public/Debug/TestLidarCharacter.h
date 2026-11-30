@@ -85,6 +85,24 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Test|UI")
 	UFlashlightHintWidget* GetScanHint() const { return ScanHint; }
 
+	/** Brief 60: the Skip line hint (the flashlight hint's widget showing the Skip line key; every map). */
+	UFUNCTION(BlueprintPure, Category = "Test|UI")
+	UFlashlightHintWidget* GetSkipHint() const { return SkipHint; }
+
+	/**
+	 * Brief 60: the one place that answers a player held by lines still to be said: an area exit's wall walked into
+	 * (AAreaExit) or a held door of the prologue walked up to (FHeldDoorWatch). While the channel has something still to say
+	 * (AAreaExit::IsChannelSpeaking, the one rule) and the tests' switch is on (URunSubsystem::AreExitHoldAndHintsOff), the
+	 * frame of the channel's box blinks (UTextChannelComponent::BlinkFrame: asked again while it blinks, it does not start
+	 * over) and the Skip line hint is asked for. Returns whether the hold was answered; By names the asker, for the log.
+	 */
+	bool NotifyHeldByLines(const FString& By);
+
+	/** Brief 60: the presses of the Skip line key in this map, and how many completed a typing or skipped a message. */
+	int32 GetSkipLinePresses() const { return SkipLinePresses; }
+	int32 GetSkipLineCompletions() const { return SkipLineCompletions; }
+	int32 GetSkipLineSkips() const { return SkipLineSkips; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -150,6 +168,10 @@ protected:
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "Test|UI")
 	TObjectPtr<UFlashlightHintWidget> ScanHint;
 
+	/** Brief 60: the Skip line hint, of FlashlightHintClass. */
+	UPROPERTY(Transient, BlueprintReadOnly, Category = "Test|UI")
+	TObjectPtr<UFlashlightHintWidget> SkipHint;
+
 	/** The home AI's text in a lower corner, created for the local player. None = not shown. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Test|UI")
 	TSubclassOf<UTextChannelWidget> TextChannelWidgetClass;
@@ -183,6 +205,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Test|Input")
 	TObjectPtr<UInputAction> InteractAction;
 
+	/** Brief 60: Skip line (R by default, in IMC_TestLidar): completes the message being typed, or skips one typed out. */
+	UPROPERTY(EditDefaultsOnly, Category = "Test|Input")
+	TObjectPtr<UInputAction> SkipLineAction;
+
 private:
 	void CreateScanCue();
 	void OnMove(const FInputActionValue& Value);
@@ -192,6 +218,12 @@ private:
 	void OnToggleTimeStop();
 	void OnInteractPressed();
 	void OnInteractReleased();
+	/** Brief 60: one press, one step of the channel (UTextChannelComponent::SkipStep), in Normal time only. */
+	void OnSkipLine();
+
+	int32 SkipLinePresses = 0;
+	int32 SkipLineCompletions = 0;
+	int32 SkipLineSkips = 0;
 
 	/** UTimeStateSubsystem::IsRunFrozen of this pawn's world. */
 	bool IsRunFrozen() const;

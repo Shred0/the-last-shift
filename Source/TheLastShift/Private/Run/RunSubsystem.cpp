@@ -30,13 +30,23 @@ void URunSubsystem::SetExitHoldAndHintsOff(bool bOff, const FString& Why)
 		return;
 	}
 	bExitHoldAndHintsOff = bOff;
-	UE_LOG(LogRun, Log, TEXT("Run: the exits' hold while a line is said and the Stop and Scan hints are %s (%s)."), bOff ? TEXT("off") : TEXT("on"), *Why);
+	UE_LOG(LogRun, Log, TEXT("Run: the exits' hold while a line is said, the held doors' blink and the Stop, Scan and Skip line hints are %s (%s)."),
+		bOff ? TEXT("off") : TEXT("on"), *Why);
 }
 
 bool URunSubsystem::AreExitHoldAndHintsOffFor(const UObject* WorldContext)
 {
 	const URunSubsystem* Run = Get(WorldContext);
 	return Run && Run->AreExitHoldAndHintsOff();
+}
+
+void URunSubsystem::MarkSkipLineUsed()
+{
+	if (!bSkipLineUsed)
+	{
+		bSkipLineUsed = true;
+		UE_LOG(LogRun, Log, TEXT("Run: the player skipped a message with the Skip line key: its hint is done for this game session."));
+	}
 }
 
 URunSubsystem* URunSubsystem::Get(const UObject* WorldContext)

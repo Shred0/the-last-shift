@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Energy/DoorDevice.h"
 #include "GameFramework/Actor.h"
+#include "Prologue/HeldDoorWatch.h"
 #include "PrologueHatch.generated.h"
 
 class ADoorDevice;
@@ -46,6 +47,11 @@ enum class EPrologueHatchState : uint8
  *
  * The opening never lets the player out: Blocker fills it at all times, and the panel itself has no collision, so it
  * never moves into the pawn.
+ *
+ * Brief 60: from the step out until the Door lines are said (Closing, Closed, DoorLines), the exit door is held: a player
+ * whose front comes within UTheLastShiftSettings::HeldDoorReachCm of its shut panel while the channel still speaks gets the
+ * exit's answer, the channel's frame blinks and the Skip line hint shows (FHeldDoorWatch). The delay after the Door lines
+ * holds nothing: the channel is empty then.
  */
 UCLASS(Blueprintable)
 class THELASTSHIFT_API APrologueHatch : public AActor
@@ -114,6 +120,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Hatch")
 	FBox GetShipBox() const;
 
+	/** Brief 60: the exit door's held-door watch (the blink and the Skip line hint while the lines before it are said). */
+	const FHeldDoorWatch& GetHeldDoorWatch() const { return HeldDoor; }
+
 	UFUNCTION(BlueprintImplementableEvent, Category = "Hatch")
 	void ReceiveHatchStateChanged(EPrologueHatchState NewState);
 
@@ -167,4 +176,5 @@ private:
 	FName LastLightRow;
 	double SteppedOutRun = -1.0;
 	double LightDoneRun = -1.0;
+	FHeldDoorWatch HeldDoor;
 };

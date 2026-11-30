@@ -1571,7 +1571,7 @@ namespace ReadabilityDebug
 			Control.Mapping = Row.MappingName;
 			Control.Label = Row.DisplayName.ToString();
 			Control.DefaultKey = Row.DefaultKey;
-			for (const FName Property : { FName(TEXT("MoveAction")), FName(TEXT("TimeStopAction")), FName(TEXT("ScanAction")), FName(TEXT("FlashlightAction")), FName(TEXT("InteractAction")) })
+			for (const FName Property : { FName(TEXT("MoveAction")), FName(TEXT("TimeStopAction")), FName(TEXT("ScanAction")), FName(TEXT("FlashlightAction")), FName(TEXT("InteractAction")), FName(TEXT("SkipLineAction")) })
 			{
 				const UInputAction* Action = TimeStateDebug::FindPawnAction(W(), Property);
 				if (Action && EnhancedInput && EnhancedInput->QueryKeysMappedToAction(Action).Contains(Row.CurrentKey))
@@ -1629,7 +1629,8 @@ namespace ReadabilityDebug
 			}
 			In->ResetKeysToDefaults();
 			const TArray<FStdKeyBindingRow> Rows = In->GetRemappableKeys();
-			Check(Listed.Num() == 8 && Rows.Num() == Listed.Num(), FString::Printf(TEXT("controls: the tab lists exactly the %d project rows (%d listed in KeyBindingRows, %d shown)"), Listed.Num(), Listed.Num(), Rows.Num()));
+			// Brief 60: nine rows (Skip line added after Interact); eight before.
+			Check(Listed.Num() == 9 && Rows.Num() == Listed.Num(), FString::Printf(TEXT("controls: the tab lists exactly the %d project rows (%d listed in KeyBindingRows, %d shown)"), Listed.Num(), Listed.Num(), Rows.Num()));
 			FString Defaults;
 			for (int32 I = 0; I < Rows.Num(); ++I)
 			{
@@ -2308,7 +2309,7 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsControlsLegacySaveCommand(
 			}
 		}
 		FString Live;
-		for (const TCHAR* Property : { TEXT("MoveAction"), TEXT("TimeStopAction"), TEXT("ScanAction"), TEXT("FlashlightAction"), TEXT("InteractAction") })
+		for (const TCHAR* Property : { TEXT("MoveAction"), TEXT("TimeStopAction"), TEXT("ScanAction"), TEXT("FlashlightAction"), TEXT("InteractAction"), TEXT("SkipLineAction") })
 		{
 			TArray<FString> Keys;
 			for (const FKey& Key : EnhancedInput->QueryKeysMappedToAction(TimeStateDebug::FindPawnAction(World, Property)))

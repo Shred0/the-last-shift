@@ -1651,8 +1651,6 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsSceneControlsLayoutCommand(
 		SceneDebug::Start(TEXT("tls.Scene.ControlsLayout"), bQuit, SceneDebug::BuildControlsLayout(Resolutions));
 	}));
 
-#endif // !UE_BUILD_SHIPPING
-
 static FAutoConsoleCommandWithWorldAndArgs GTlsSceneVoicesCommand(
 	TEXT("tls.Scene.Voices"),
 	TEXT("tls.Scene.Voices (MainMenu, PIE or a package; the save is not touched): Brief 22, a fixture scene of four lines shown one after another, one for each voice: Paradise, EngineerParadise (the engineer inside the paradise), HomeAI (degraded by the run's battery) and Engineer. Confirm goes on, back skips; the main menu again at the end."),
@@ -1669,3 +1667,5 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsSceneVoicesCommand(
 		NarrativeFixture::Restore(SceneDebug::W());
 		UE_LOG(LogTheLastShift, Display, TEXT("tls.Scene.Voices: %s."), Scene ? *FString::Printf(TEXT("%d lines over the main menu"), Scene->GetEntryCount()) : TEXT("could not open the scene"));
 	}));
+
+#endif // !UE_BUILD_SHIPPING

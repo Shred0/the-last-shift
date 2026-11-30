@@ -2,6 +2,7 @@
 
 #include "Debug/TestLidarCharacter.h"
 
+#include "Area/AreaExit.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -25,6 +26,7 @@
 #include "TheLastShift.h"
 #include "UI/FlashlightHintWidget.h"
 #include "UI/InteractPromptWidget.h"
+#include "Time/HomeStateSubsystem.h"
 #include "Time/TimeStateSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TestLidarCharacter)
@@ -108,7 +110,7 @@ void ATestLidarCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		FlashlightHint->RemoveFromParent();
 		FlashlightHint = nullptr;
 	}
-	for (TObjectPtr<UFlashlightHintWidget>* Hint : { &StopHint, &ScanHint })
+	for (TObjectPtr<UFlashlightHintWidget>* Hint : { &StopHint, &ScanHint, &SkipHint })
 	{
 		if (*Hint)
 		{
@@ -197,6 +199,17 @@ void ATestLidarCharacter::CreateScanCue()
 			ScanHint->AddToViewport(0);
 		}
 	}
+	// Brief 60: the Skip line key, the same widget again; shown when a hold answers the player (NotifyHeldByLines).
+	if (!SkipHint && FlashlightHintClass)
+	{
+		SkipHint = CreateWidget<UFlashlightHintWidget>(PC, FlashlightHintClass);
+		if (SkipHint)
+		{
+			SkipHint->SetKind(EKeyHintKind::SkipLine);
+			SkipHint->SetAction(SkipLineAction);
+			SkipHint->AddToViewport(0);
+		}
+	}
 
 	if (!TextChannelWidget && TextChannelWidgetClass)
 	{
@@ -270,6 +283,11 @@ void ATestLidarCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
 		Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &ATestLidarCharacter::OnInteractReleased);
 		Input->BindAction(InteractAction, ETriggerEvent::Canceled, this, &ATestLidarCharacter::OnInteractReleased);
 	}
+	if (SkipLineAction)
+	{
+		// Started: once a press, however long the key is held.
+		Input->BindAction(SkipLineAction, ETriggerEvent::Started, this, &ATestLidarCharacter::OnSkipLine);
+	}
 }
 
 void ATestLidarCharacter::OnMove(const FInputActionValue& Value)
@@ -336,6 +354,54 @@ bool ATestLidarCharacter::ShowFlashlightHint()
 	}
 	FlashlightHint->Activate();
 	return true;
+}
+
+bool ATestLidarCharacter::NotifyHeldByLines(const FString& By)
+{
+	// Brief 60: the one place for the exits and the held doors: only while the channel has something still to say, with
+	// the tests' switch on and the run not lost.
+	UWorld* World = GetWorld();
+	const UHomeStateSubsystem* Home = UHomeStateSubsystem::Get(this);
+	if (!World || URunSubsystem::AreExitHoldAndHintsOffFor(World) || (Home && Home->IsRunLost()) || !AAreaExit::IsChannelSpeaking(World))
+	{
+		return false;
+	}
+	const bool bStarted = TextChannel && TextChannel->BlinkFrame();
+	// The HUD may not exist yet on the very first frame of a map.
+	CreateScanCue();
+	if (SkipHint)
+	{
+		SkipHint->NotifyHeldByLines();
+	}
+	UE_LOG(LogTheLastShift, Log, TEXT("TestLidarCharacter: held by lines still to be said (%s): the channel's frame %s, the Skip line hint asked for."), *By,
+		bStarted ? TEXT("blinks") : TEXT("already blinks"));
+	return true;
+}
+
+void ATestLidarCharacter::OnSkipLine()
+{
+	// One press, one step: the channel completes the message being typed or skips the one typed out. Nothing while Stopped
+	// (the channel is hidden) or behind the pause menu; the channel itself refuses while it is suspended.
+	++SkipLinePresses;
+	const UTimeStateSubsystem* TimeState = GetWorld() ? GetWorld()->GetSubsystem<UTimeStateSubsystem>() : nullptr;
+	if (!TextChannel || (TimeState && (TimeState->IsStopped() || TimeState->IsRunFrozen())))
+	{
+		return;
+	}
+	const ETextSkipStep Step = TextChannel->SkipStep();
+	if (Step == ETextSkipStep::Completed)
+	{
+		++SkipLineCompletions;
+	}
+	else if (Step == ETextSkipStep::Skipped)
+	{
+		++SkipLineSkips;
+		// A message skipped with the key: the Skip line hint is done for the game session (completing one is not enough).
+		if (URunSubsystem* Run = URunSubsystem::Get(this))
+		{
+			Run->MarkSkipLineUsed();
+		}
+	}
 }
 
 void ATestLidarCharacter::OnToggleFlashlight()
