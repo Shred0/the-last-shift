@@ -4,7 +4,9 @@
 // player controller and bypasses the viewport, so a test driven by console commands passes even when a real keyboard
 // reaches nothing. This reads what decides whether real keys arrive: the input mode, viewport focus and mouse capture,
 // the cursor, the mapping contexts and the keys they resolve to, the possessed pawn and the area's player lock.
-// tls.InputReport logs it; tls.Report and tls.RunChainTest include it. tls.MenuPlay presses the main menu's Play button.
+// tls.InputReport logs it; tls.Report and tls.RunChainTest include it. tls.MenuPlay presses the main menu's Play button
+// (Brief 62: `tls.MenuPlay read [HoldSeconds]` opens New game's scene without skipping it and reads it through as a player
+// would: each line, once typed out, held HoldSeconds, then confirmed; for a recording of the scene, tls.Audio.Record).
 // Development builds only.
 
 #include "Area/AreaGenerator.h"
@@ -469,12 +471,67 @@ static FAutoConsoleCommandWithWorldAndArgs GTlsInputReportCommand(
 		}
 	}));
 
+namespace MenuPlayRead
+{
+	/** Brief 62: the scene read through as a player would, without skipping it. */
+	static TWeakObjectPtr<URunTextSceneWidget> GScreen;
+	static float GHold = 1.5f;
+	static double GTypedOutReal = -1.0;
+	static int32 GIndex = INDEX_NONE;
+	static FTSTicker::FDelegateHandle GTicker;
+
+	static bool Tick(float)
+	{
+		URunTextSceneWidget* Screen = GScreen.Get();
+		if (!Screen || Screen->IsFinished() || (!Screen->IsInViewport() && !Screen->GetParent()))
+		{
+			UE_LOG(LogTheLastShift, Display, TEXT("tls.MenuPlay read: the scene has ended."));
+			GTicker.Reset();
+			return false;
+		}
+		if (Screen->GetCurrentIndex() == INDEX_NONE || Screen->IsTyping())
+		{
+			GTypedOutReal = -1.0;
+			return true;
+		}
+		const double Now = FPlatformTime::Seconds();
+		if (GTypedOutReal < 0.0 || GIndex != Screen->GetCurrentIndex())
+		{
+			GTypedOutReal = Now;
+			GIndex = Screen->GetCurrentIndex();
+		}
+		if (Now - GTypedOutReal >= GHold)
+		{
+			UE_LOG(LogTheLastShift, Display, TEXT("tls.MenuPlay read: line %d confirmed after %.2f s typed out."), GIndex + 1, Now - GTypedOutReal);
+			GTypedOutReal = -1.0;
+			Screen->Confirm();
+		}
+		return true;
+	}
+}
+
 static FAutoConsoleCommandWithWorldAndArgs GTlsMenuPlayCommand(
 	TEXT("tls.MenuPlay"),
-	TEXT("tls.MenuPlay: clicks the main menu's New game button (the same handler as a real click)."),
+	TEXT("tls.MenuPlay [read [HoldSeconds]]: clicks the main menu's New game button (the same handler as a real click). With read, New game's scene is not skipped: each line, once typed out, is held HoldSeconds (1.5) and confirmed."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* InWorld)
 	{
 		UWorld* World = TimeStateDebug::ResolveGameWorld(InWorld);
+		if (Args.Num() > 0 && Args[0].Equals(TEXT("read"), ESearchCase::IgnoreCase))
+		{
+			const bool bClicked = TimeStateDebug::ClickMainMenuButton(World, TEXT("Button_NewGame"), false);
+			URunTextSceneWidget* Screen = bClicked ? Cast<URunTextSceneWidget>(TimeStateDebug::TopScreen(World)) : nullptr;
+			MenuPlayRead::GScreen = Screen;
+			MenuPlayRead::GHold = Args.Num() > 1 ? FMath::Max(FCString::Atof(*Args[1]), 0.f) : 1.5f;
+			MenuPlayRead::GTypedOutReal = -1.0;
+			MenuPlayRead::GIndex = INDEX_NONE;
+			if (Screen && !MenuPlayRead::GTicker.IsValid())
+			{
+				MenuPlayRead::GTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&MenuPlayRead::Tick));
+			}
+			UE_LOG(LogTheLastShift, Display, TEXT("tls.MenuPlay read: %s."), Screen ? *FString::Printf(TEXT("New game clicked, its scene read through (each line held %.2f s)"), MenuPlayRead::GHold)
+				: TEXT("no main menu with a New game button, or no scene"));
+			return;
+		}
 		UE_LOG(LogTheLastShift, Display, TEXT("tls.MenuPlay: %s."), TimeStateDebug::ClickMainMenuPlay(World) ? TEXT("New game clicked") : TEXT("no main menu with a New game button"));
 	}));
 

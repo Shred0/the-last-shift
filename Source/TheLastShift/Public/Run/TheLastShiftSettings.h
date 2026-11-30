@@ -945,6 +945,12 @@ enum class EGameSound : uint8
 	 * time only; one of the three Creaks, from a place away from the player.
 	 */
 	Creak,
+	/**
+	 * Brief 62: the paradise's ambience, a lake shore at sunset: one loop under the prologue's scene from the instant it first
+	 * shows the paradise's white, faded in over ParadiseAmbienceFadeInSeconds; cut at the interruption's static, faded out
+	 * with the scene when it ends before it. The suit's: the same wherever the player stands.
+	 */
+	ParadiseAmbience,
 	/** The main menu's looping track. */
 	MenuMusic,
 	Count UMETA(Hidden)
@@ -967,6 +973,7 @@ inline const TCHAR* LexToString(EGameSound Sound)
 	case EGameSound::ChamberHum: return TEXT("ChamberHum");
 	case EGameSound::Step: return TEXT("Step");
 	case EGameSound::Creak: return TEXT("Creak");
+	case EGameSound::ParadiseAmbience: return TEXT("ParadiseAmbience");
 	case EGameSound::MenuMusic: return TEXT("MenuMusic");
 	default: return TEXT("Unknown");
 	}
@@ -1035,6 +1042,15 @@ struct THELASTSHIFT_API FGameAudio
 	FGameSoundSlot Interruption;
 
 	/**
+	 * Brief 62: the paradise's ambience (a lake shore at sunset: small water, a light breeze, far crickets), a file of its own
+	 * made to loop, stereo: played once, looping, under the prologue's scene from the instant it first shows the paradise's
+	 * white, in the same sound class as the interruption's noise (StdCore's SFX), so that the cut from one to the other keeps
+	 * its balance at any volume setting of the player's.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio")
+	FGameSoundSlot ParadiseAmbience;
+
+	/**
 	 * Brief 36B: the battery's hall's hum, one of the game's two ambiences (the other: the open spaces' creaks, Brief 54): one
 	 * looping sound from the battery, in Normal time
 	 * only, its volume and pitch following the run's battery (the Hum values below) and each aftermath of the choice.
@@ -1089,6 +1105,21 @@ struct THELASTSHIFT_API FGameAudio
 	/** The menu's music fades out over this when the player leaves the menu. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "10.0", Units = "s"))
 	float MusicFadeOutSeconds = 2.f;
+
+	/**
+	 * Brief 62: the paradise's ambience fades in over this from the instant the prologue's scene first shows the paradise's
+	 * white (the scene's first line waits for it: this, then UTheLastShiftSettings::PrologueFirstLineWaitSeconds).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "10.0", Units = "s"))
+	float ParadiseAmbienceFadeInSeconds = 1.5f;
+
+	/** Brief 62: the paradise's ambience stops over this at the interruption's static (the shortest fade that adds no click). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "1.0", Units = "s"))
+	float ParadiseAmbienceCutSeconds = 0.03f;
+
+	/** Brief 62: the paradise's ambience stops over this with its scene, when the scene ends (skipped, closed) before the interruption. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "5.0", Units = "s"))
+	float ParadiseAmbienceFadeOutSeconds = 0.3f;
 
 	/** Brief 36B: the hum is at its full level within this distance of the battery (the terminal stands inside it). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Audio", meta = (ClampMin = "0.0", ClampMax = "10000.0", Units = "cm"))
@@ -1182,6 +1213,9 @@ struct THELASTSHIFT_API FGameAudio
 	float GetWorldFalloffCm() const { return FMath::Clamp(WorldFalloffCm, 100.f, 20000.f); }
 	float GetMusicFadeInSeconds() const { return FMath::Clamp(MusicFadeInSeconds, 0.f, 10.f); }
 	float GetMusicFadeOutSeconds() const { return FMath::Clamp(MusicFadeOutSeconds, 0.f, 10.f); }
+	float GetParadiseAmbienceFadeInSeconds() const { return FMath::Clamp(ParadiseAmbienceFadeInSeconds, 0.f, 10.f); }
+	float GetParadiseAmbienceCutSeconds() const { return FMath::Clamp(ParadiseAmbienceCutSeconds, 0.f, 1.f); }
+	float GetParadiseAmbienceFadeOutSeconds() const { return FMath::Clamp(ParadiseAmbienceFadeOutSeconds, 0.f, 5.f); }
 	float GetChamberHumFullRadiusCm() const { return FMath::Clamp(ChamberHumFullRadiusCm, 0.f, 10000.f); }
 	float GetChamberHumFalloffCm() const { return FMath::Clamp(ChamberHumFalloffCm, 100.f, 20000.f); }
 	float GetChamberHumFadeSeconds() const { return FMath::Clamp(ChamberHumFadeSeconds, 0.01f, 5.f); }
@@ -1451,6 +1485,14 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Scenes", meta = (ClampMin = "0.0", ClampMax = "30.0", Units = "s"))
 	float StaticFadeSeconds = 0.5f;
+
+	/**
+	 * Brief 62: the prologue's scene opens on the paradise's white alone: its first line (on the white) starts this long after
+	 * the paradise's ambience has faded in (Audio.ParadiseAmbienceFadeInSeconds after the white appears), on the scene's own
+	 * clock. Only the prologue's scene and only its first line wait.
+	 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Scenes", meta = (ClampMin = "0.0", ClampMax = "10.0", Units = "s"))
+	float PrologueFirstLineWaitSeconds = 1.5f;
 
 	/**
 	 * The ending "Open the structure" is offered only when the suit's archive holds at least this many parts of the twin
@@ -1724,6 +1766,9 @@ public:
 	/** StaticSeconds and StaticFadeSeconds, clamped. */
 	float GetStaticSeconds() const { return FMath::Clamp(StaticSeconds, 0.f, 30.f); }
 	float GetStaticFadeSeconds() const { return FMath::Clamp(StaticFadeSeconds, 0.f, 30.f); }
+
+	/** Brief 62: PrologueFirstLineWaitSeconds, clamped. */
+	float GetPrologueFirstLineWaitSeconds() const { return FMath::Clamp(PrologueFirstLineWaitSeconds, 0.f, 10.f); }
 
 	/** Twin AI parts the archive must hold for "Open the structure": OpenEndingTwinParts, or every part of the twin table for 0. */
 	int32 GetOpenEndingTwinParts() const;

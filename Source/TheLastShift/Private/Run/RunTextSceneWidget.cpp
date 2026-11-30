@@ -6,6 +6,7 @@
 #include "Run/RunSceneSubsystem.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Components/Border.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RunTextSceneWidget)
 
@@ -46,7 +47,55 @@ void URunTextSceneWidget::Play(ERunSceneKind InKind, FName InSceneName, const TA
 	OnSceneFinished.AddUniqueDynamic(this, &URunTextSceneWidget::HandleFinished);
 	SetEntries(NewEntries);
 	UE_LOG(LogScenes, Log, TEXT("%s: scene %s, %d lines at %.0f characters per second."), *GetName(), *SceneName.ToString(), Lines.Num(), CharsPerSecond);
+	// Brief 62: the prologue's scene opens on the paradise's white alone, its ambience fading in; its first line starts once
+	// the fade-in is done and its own wait has passed.
+	bWaitingForFirstLine = false;
+	FirstLineWaitElapsed = 0.f;
+	FirstLineWaitSeconds = 0.f;
+	if (RunScenes::IsPrologueScene(SceneName) && Lines.Num() > 0 && RunScenes::IsOnWhite(Lines[0].Voice))
+	{
+		FirstLineWaitSeconds = Settings->Audio.GetParadiseAmbienceFadeInSeconds() + Settings->GetPrologueFirstLineWaitSeconds();
+	}
+	if (FirstLineWaitSeconds > 0.f)
+	{
+		// StdCore's scene shows its entries only from StartScene: until then the screen holds the first entry's background
+		// alone (no text, no controls; confirm does nothing with no entry, back skips).
+		bWaitingForFirstLine = true;
+		if (Border_Background)
+		{
+			Border_Background->SetBrushColor(NewEntries[0].BackgroundColor);
+		}
+		UE_LOG(LogScenes, Log, TEXT("%s: the white alone; the first line in %.2f s."), *GetName(), FirstLineWaitSeconds);
+		if (URunSceneSubsystem* Scenes = URunSceneSubsystem::Get(this))
+		{
+			Scenes->NotifyWhiteShown(SceneName, this);
+		}
+		return;
+	}
 	StartScene();
+}
+
+void URunTextSceneWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (!bWaitingForFirstLine)
+	{
+		return;
+	}
+	if (IsFinished())
+	{
+		// Skipped while it waited: the scene has ended, its first line never starts.
+		bWaitingForFirstLine = false;
+		return;
+	}
+	// The screen's own clock (its tick, as its typing); a long first frame counts for a quarter of a second at most.
+	FirstLineWaitElapsed += FMath::Clamp(InDeltaTime, 0.f, 0.25f);
+	if (FirstLineWaitElapsed >= FirstLineWaitSeconds)
+	{
+		bWaitingForFirstLine = false;
+		UE_LOG(LogScenes, Log, TEXT("%s: the first line starts after %.2f s of the white."), *GetName(), FirstLineWaitElapsed);
+		StartScene();
+	}
 }
 
 void URunTextSceneWidget::HandleEntryStarted(UStdTextSceneWidget* Screen, int32 Index)
@@ -61,6 +110,11 @@ void URunTextSceneWidget::HandleFinished(UStdTextSceneWidget* Screen, bool bInSk
 {
 	UE_LOG(LogScenes, Log, TEXT("%s: scene %s %s at line %d of %d."), *GetName(), *SceneName.ToString(), bInSkipped ? TEXT("skipped") : TEXT("read through"),
 		GetCurrentIndex() + 1, Lines.Num());
+	bWaitingForFirstLine = false;
+	if (URunSceneSubsystem* Scenes = URunSceneSubsystem::Get(this))
+	{
+		Scenes->NotifySceneFinished(SceneName, this, bInSkipped);
+	}
 	if (Kind == ERunSceneKind::Prologue)
 	{
 		// Read or skipped, the same: the prologue's maps when they are on, else the new run at once; the screen stays until

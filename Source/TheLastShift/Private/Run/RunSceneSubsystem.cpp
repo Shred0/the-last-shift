@@ -38,6 +38,11 @@ bool RunScenes::IsInterruptionLine(const TArray<ESceneVoice>& Voices, int32 Inde
 	return false;
 }
 
+bool RunScenes::IsPrologueScene(FName Scene)
+{
+	return Scene == URunSceneSubsystem::PrologueScene();
+}
+
 DEFINE_LOG_CATEGORY(LogScenes);
 
 URunSceneSubsystem* URunSceneSubsystem::Get(const UObject* WorldContext)
@@ -373,4 +378,15 @@ void URunSceneSubsystem::NotifyLineStarted(FName Scene, int32 Index, const FRunS
 	UE_LOG(LogScenes, Log, TEXT("Scene %s: line %d (%s, %s, %s%s) started: \"%s\""), *Scene.ToString(), Index + 1, *Line.RowName.ToString(), LexToString(Line.Voice),
 		LexToString(Line.Level), Line.Cue.IsNone() ? TEXT(", no cue") : *FString::Printf(TEXT(", cue %s"), *Line.Cue.ToString()), *Line.Text);
 	OnSceneLineStarted.Broadcast(Scene, Index, Line.Voice, Line.Cue);
+}
+
+void URunSceneSubsystem::NotifyWhiteShown(FName Scene, UStdTextSceneWidget* Screen)
+{
+	UE_LOG(LogScenes, Log, TEXT("Scene %s: the paradise's white shows before its first line."), *Scene.ToString());
+	OnSceneWhiteShown.Broadcast(Scene, Screen);
+}
+
+void URunSceneSubsystem::NotifySceneFinished(FName Scene, UStdTextSceneWidget* Screen, bool bSkipped)
+{
+	OnSceneFinished.Broadcast(Scene, Screen, bSkipped);
 }

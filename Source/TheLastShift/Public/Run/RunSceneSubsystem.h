@@ -22,6 +22,12 @@ namespace RunScenes
 	 * before on white, it on black, and no such change before it).
 	 */
 	THELASTSHIFT_API bool IsInterruptionLine(const TArray<ESceneVoice>& Voices, int32 Index);
+
+	/**
+	 * Brief 62: Scene is the prologue's scene (the one "New game" opens, by its name): the one scene whose first line, on the
+	 * paradise's white, waits for the paradise's ambience, and the one under which that ambience plays. Never an ending's.
+	 */
+	THELASTSHIFT_API bool IsPrologueScene(FName Scene);
 }
 class URunEndingWidget;
 class URunTextSceneWidget;
@@ -59,6 +65,12 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnSceneLineStarted, FName, Scene,
 
 /** The prologue's or the ending's screen opened over the main menu (bOpen) or closed. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnSceneScreenChanged, FName, Scene, bool, bOpen);
+
+/** Brief 62: a scene's screen shows the paradise's white before its first line (the prologue's scene, waiting for its first line). */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnSceneWhiteShown, FName, Scene, UStdTextSceneWidget*, Screen);
+
+/** Brief 62: a scene ended on its screen, read through or skipped (the screen may stay until a travel covers it). */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnRunSceneFinished, FName, Scene, UStdTextSceneWidget*, Screen, bool, bSkipped);
 
 /**
  * The run's full-screen text scenes: the prologue before area 1 and the ending after area 4, both on StdCore's text scene
@@ -172,6 +184,20 @@ public:
 
 	/** Brief 35: the text scene screen of the line that started last (null when none, or once it has gone). */
 	UStdTextSceneWidget* GetLineScreen() const { return LineScreen.Get(); }
+
+	/** Brief 62: called by the scene screen when it shows the paradise's white before its first line: broadcasts OnSceneWhiteShown. */
+	void NotifyWhiteShown(FName Scene, UStdTextSceneWidget* Screen);
+
+	/** Brief 62: called by the scene screen when its scene ends, read through or skipped: broadcasts OnSceneFinished. */
+	void NotifySceneFinished(FName Scene, UStdTextSceneWidget* Screen, bool bSkipped);
+
+	/** Brief 62: a scene's screen shows the paradise's white before its first line. The paradise's ambience starts with it. */
+	UPROPERTY(BlueprintAssignable, Category = "Scenes")
+	FOnSceneWhiteShown OnSceneWhiteShown;
+
+	/** Brief 62: a scene ended, read through or skipped. */
+	UPROPERTY(BlueprintAssignable, Category = "Scenes")
+	FOnRunSceneFinished OnSceneFinished;
 
 	/** A line of a scene started on screen, with its cue name (None: none). The hook for the prologue's sound and effects. */
 	UPROPERTY(BlueprintAssignable, Category = "Scenes")

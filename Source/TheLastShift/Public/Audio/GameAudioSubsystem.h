@@ -113,6 +113,13 @@ struct THELASTSHIFT_API FGameSoundRequest
  *   level (volume and pitch between the Hum values), the time state (out over ChamberHumFadeSeconds at a Stop, back the
  *   same way at the return to Normal time) and the aftermath of the choice (Open: volume and pitch sinking to nothing with
  *   the glow; Inject: rising past their full values by AftermathSurge). Behind the pause menu it pauses with the game.
+ * - Brief 62: the paradise's ambience (ParadiseAmbience), one looping sound, the suit's, under the prologue's scene only
+ *   (RunScenes::IsPrologueScene): asked for once at the instant the scene first shows the paradise's white (the screen's
+ *   white before its first line, URunSceneSubsystem::OnSceneWhiteShown, or a line of it on the white), at level 0, faded in
+ *   to its slot's volume over ParadiseAmbienceFadeInSeconds; stopped over ParadiseAmbienceCutSeconds at the instant the
+ *   interruption's noise is asked for (just before it), and never again under that screen; stopped over
+ *   ParadiseAmbienceFadeOutSeconds with its scene when the scene ends before the interruption (skipped, closed, its screen
+ *   gone); at once when its world goes.
  * The effects play in StdCore's SFX sound class and are no UI sounds: they pause with the game behind the pause menu.
  * An empty slot plays nothing and logs nothing. Every request is recorded (GetRecord) for the tests.
  */
@@ -182,6 +189,27 @@ public:
 
 	/** Brief 35: the share of its slot's volume the interruption's noise plays at now (the static's strength). */
 	float GetInterruptionShare() const { return InterruptionShare; }
+
+	/** Brief 62: the paradise's ambience is held now (from its ask to its stop; its fade out follows). */
+	bool IsParadiseAmbienceHeld() const { return bAmbienceHeld; }
+
+	/** Brief 62: the paradise's ambience's component is playing now (fading out included). */
+	bool IsParadiseAmbiencePlaying() const;
+
+	/** Brief 62: the paradise's ambience's component while it is held (null otherwise or with an empty slot). */
+	UAudioComponent* GetParadiseAmbienceComponent() const { return AmbienceSound; }
+
+	/**
+	 * Brief 62: the level the paradise's ambience plays at now, on the audio's clock (real time): 0 at the ask, rising linearly
+	 * to its slot's volume over ParadiseAmbienceFadeInSeconds; after a stop falling to 0 over the stop's fade.
+	 */
+	float GetParadiseAmbienceLevel() const;
+
+	/** Brief 62: times the paradise's ambience was asked for since the game instance began. */
+	int32 GetParadiseAmbienceStarts() const { return AmbienceStarts; }
+
+	/** Brief 62: the fade of the last stop (ParadiseAmbienceCutSeconds at the static, ParadiseAmbienceFadeOutSeconds with the scene, 0 at once). */
+	float GetParadiseAmbienceLastStopFade() const { return AmbienceStopFade; }
 
 	/** Brief 36B: the hall's hum: its component while the hall's map shows (null otherwise or with an empty slot). */
 	UAudioComponent* GetHumComponent() const { return HumSound; }
@@ -288,6 +316,23 @@ private:
 	UFUNCTION()
 	void HandleSceneScreenChanged(FName Scene, bool bOpen);
 
+	/** Brief 62: the prologue's scene shows the paradise's white before its first line: the paradise's ambience starts. */
+	UFUNCTION()
+	void HandleSceneWhiteShown(FName Scene, UStdTextSceneWidget* Screen);
+
+	/** Brief 62: a scene ended (read through, skipped): the paradise's ambience under it stops with it. */
+	UFUNCTION()
+	void HandleSceneFinished(FName Scene, UStdTextSceneWidget* Screen, bool bSkipped);
+
+	/** Brief 62: asks for the paradise's ambience under Screen (once a screen), faded in from 0. */
+	void StartParadiseAmbience(UStdTextSceneWidget* Screen, const FString& Source);
+
+	/** Brief 62: follows the ambience's screen every frame: its screen gone stops it with the scene's fade. */
+	bool TickParadiseAmbience(float DeltaSeconds);
+
+	/** Brief 62: stops the paradise's ambience over FadeSeconds (0: at once), recorded as a stop with Why. */
+	void ReleaseParadiseAmbience(float FadeSeconds, const TCHAR* Why);
+
 	UFUNCTION()
 	void HandleFlowStateChanged(EStdFlowState NewState);
 
@@ -361,6 +406,23 @@ private:
 	FTSTicker::FDelegateHandle InterruptionTicker;
 
 	bool bMusicOn = false;
+
+	/** Brief 62: the paradise's ambience: its component while held, the screen it plays under, its clock and its stop. */
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> AmbienceSound;
+	TWeakObjectPtr<UAudioComponent> AmbienceFading;
+	TWeakObjectPtr<UStdTextSceneWidget> AmbienceScreen;
+	/** The screen the ambience last played under: it never starts again under the same screen. */
+	TWeakObjectPtr<UStdTextSceneWidget> AmbienceDoneScreen;
+	bool bAmbienceHeld = false;
+	float AmbienceVolume = 1.f;
+	float AmbienceFadeIn = 0.f;
+	double AmbienceStartReal = 0.0;
+	double AmbienceStopReal = 0.0;
+	float AmbienceStopFade = 0.f;
+	float AmbienceLevelAtStop = 0.f;
+	int32 AmbienceStarts = 0;
+	FTSTicker::FDelegateHandle AmbienceTicker;
 
 	/** Brief 36B: the hall's hum. */
 	UPROPERTY(Transient)

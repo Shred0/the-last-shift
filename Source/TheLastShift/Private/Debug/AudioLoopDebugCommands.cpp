@@ -14,7 +14,11 @@
 // seam at the hatches' pitch; the interruption's at least 4 s, longer than StaticSeconds + StaticFadeSeconds), mono, 48 kHz,
 // and that its sound wave loops; and (Brief 54) that it plays what was imported: compression PCM, for the three and for the
 // menu's music, since a lossy codec rebuilds the loop point (what the player hears at a seam is measured on the game's own
-// output by tls.Audio.Record and measure_seams.py). One line per file with its numbers. The WAV files given (default: the interruption's
+// output by tls.Audio.Record and measure_seams.py). Brief 62: the paradise's ambience moves inside by design (the water, the
+// breeze, the insects), so its own rules: stereo, 48 kHz, 24 to 32 s, looping, PCM, no sample over -6 dBFS, each channel
+// seamless, and on the two channels' mean every window of 2 s slid by 0.5 s round the ring within 4 dB of the whole file's
+// level and the loudest 50 ms window (slid by 10 ms) at most 9 dB over it (the same measure as make_paradise_ambience.py).
+// One line per file with its numbers. The WAV files given (default: the interruption's
 // placeholder before it was made to loop, from the sources' Audio folder when it is on disk) are measured too, as notes,
 // not judged. The same measure runs in
 // make_loops.py on the WAV files it writes. Editor builds only (the imported samples are editor data).
@@ -216,6 +220,89 @@ namespace AudioLoopCheck
 				Compression ? *Compression->GetNameStringByValue(static_cast<int64>(Type)) : TEXT("?")));
 	}
 
+	/** Brief 62: the paradise's ambience, by its own rules (stereo; it moves inside, yet nothing stands out). */
+	static void CheckParadise()
+	{
+		const TSoftObjectPtr<USoundBase>& Ref = UTheLastShiftSettings::Get()->Audio.GetSound(EGameSound::ParadiseAmbience);
+		const USoundWave* Wave = Cast<USoundWave>(Ref.LoadSynchronous());
+		TArray<uint8> Pcm;
+		uint32 Rate = 0;
+		uint16 Channels = 0;
+		const bool bRead = Wave && Wave->GetImportedSoundWaveData(Pcm, Rate, Channels) && Channels > 0 && Rate > 0;
+		const int32 Frames = bRead ? Pcm.Num() / (sizeof(int16) * Channels) : 0;
+		Check(bRead && Frames > 1, FString::Printf(TEXT("ParadiseAmbience (%s): its sound wave's samples read (%d frames, %d channel(s), %u Hz)"),
+			Ref.IsNull() ? TEXT("empty slot") : *Ref.ToString(), Frames, Channels, Rate));
+		if (!bRead || Frames < 2)
+		{
+			return;
+		}
+		const int16* S = reinterpret_cast<const int16*>(Pcm.GetData());
+		const float Seconds = static_cast<float>(Frames) / Rate;
+		Check(Channels == 2 && Rate == WantRate && Wave->bLooping && Seconds >= 24.f && Seconds <= 32.f,
+			FString::Printf(TEXT("ParadiseAmbience: stereo (%d), %d Hz (%u), its sound wave loops (%s), %.3f s (24 to 32 s)"), Channels, WantRate, Rate,
+				Wave->bLooping ? TEXT("yes") : TEXT("no"), Seconds));
+		int32 Peak = 0;
+		for (int32 I = 0; I < Frames * Channels; ++I)
+		{
+			Peak = FMath::Max(Peak, FMath::Abs(static_cast<int32>(S[I])));
+		}
+		const float PeakDbfs = 20.f * FMath::LogX(10.f, FMath::Max(Peak, 1) / 32768.f);
+		Check(PeakDbfs <= -6.f, FString::Printf(TEXT("ParadiseAmbience: no sample over -6 dBFS (peak %.2f dBFS)"), PeakDbfs));
+		FString Seams;
+		bool bSeamless = true;
+		for (int32 C = 0; C < Channels; ++C)
+		{
+			int32 Inner = 0;
+			for (int32 I = 0; I + 1 < Frames; ++I)
+			{
+				Inner = FMath::Max(Inner, FMath::Abs(S[(I + 1) * Channels + C] - S[I * Channels + C]));
+			}
+			const int32 Seam = FMath::Abs(S[C] - S[(Frames - 1) * Channels + C]);
+			bSeamless &= Seam <= Inner;
+			Seams += FString::Printf(TEXT("%schannel %d: seam step %d, largest step inside %d"), Seams.IsEmpty() ? TEXT("") : TEXT("; "), C, Seam, Inner);
+		}
+		Check(bSeamless, FString::Printf(TEXT("ParadiseAmbience: seamless on each channel (%s)"), *Seams));
+		// The channels' mean, read as a ring.
+		TArray<double> Prefix;
+		Prefix.SetNumUninitialized(Frames * 2 + 1);
+		Prefix[0] = 0.0;
+		double Sum = 0.0;
+		for (int32 I = 0; I < Frames * 2; ++I)
+		{
+			const int32 F = I % Frames;
+			double M = 0.0;
+			for (int32 C = 0; C < Channels; ++C)
+			{
+				M += S[F * Channels + C];
+			}
+			M /= Channels;
+			Prefix[I + 1] = Prefix[I] + M * M;
+			Sum += I < Frames ? M * M : 0.0;
+		}
+		const double Mean = Sum / Frames;
+		auto Range = [&](float WindowS, float SlideS, float& OutMin, float& OutMax)
+		{
+			const int32 Win = FMath::Max(1, FMath::RoundToInt(Rate * WindowS));
+			const int32 Slide = FMath::Max(1, FMath::RoundToInt(Rate * SlideS));
+			OutMin = TNumericLimits<float>::Max();
+			OutMax = TNumericLimits<float>::Lowest();
+			for (int32 Start = 0; Start < Frames; Start += Slide)
+			{
+				const float L = Db((Prefix[Start + Win] - Prefix[Start]) / Win, Mean);
+				OutMin = FMath::Min(OutMin, L);
+				OutMax = FMath::Max(OutMax, L);
+			}
+		};
+		float WinMin = 0.f, WinMax = 0.f, EventMin = 0.f, EventMax = 0.f;
+		Range(2.f, 0.5f, WinMin, WinMax);
+		Range(0.05f, 0.01f, EventMin, EventMax);
+		Check(FMath::Max(FMath::Abs(WinMin), FMath::Abs(WinMax)) <= 4.f,
+			FString::Printf(TEXT("ParadiseAmbience: nothing stands out over 2 s: every window of 2 s slid by 0.5 s round the ring within 4 dB of the file's level (%.1f dBFS): %+.2f to %+.2f dB"),
+				Db(Mean, 32767.0 * 32767.0), WinMin, WinMax));
+		Check(EventMax <= 9.f, FString::Printf(TEXT("ParadiseAmbience: no single event stands out: the loudest 50 ms window %+.2f dB over the file's level (at most 9)"), EventMax));
+		CheckPlaysAsImported(TEXT("ParadiseAmbience"), Wave);
+	}
+
 	static void Run(const TArray<FString>& Args)
 	{
 		Passed = 0;
@@ -227,6 +314,7 @@ namespace AudioLoopCheck
 		CheckSlot(EGameSound::Motion, 8.f, true);
 		CheckSlot(EGameSound::Interruption, FMath::Max(4.f, Static), true);
 		CheckSlot(EGameSound::ChamberHum, 12.f, false);
+		CheckParadise();
 		// Brief 54: the menu's music is the team's file (its content not judged here), its sound wave's settings are ours.
 		CheckPlaysAsImported(TEXT("MenuMusic"), Cast<USoundWave>(UTheLastShiftSettings::Get()->Audio.MenuMusic.LoadSynchronous()));
 
@@ -258,7 +346,7 @@ namespace AudioLoopCheck
 
 	static FAutoConsoleCommandWithWorldAndArgs GAudioLoopCheckCommand(
 		TEXT("tls.AudioLoopCheck"),
-		TEXT("tls.AudioLoopCheck [Wav...]: the sounds that last (Motion, Interruption, ChamberHum): steady (100 ms windows within 2 dB of the mean, across the seam), seamless, length, mono, 48 kHz, looping. Editor; no map needed."),
+		TEXT("tls.AudioLoopCheck [Wav...]: the sounds that last (Motion, Interruption, ChamberHum; ParadiseAmbience by its own rules): steady (100 ms windows within 2 dB of the mean, across the seam), seamless, length, mono, 48 kHz, looping. Editor; no map needed."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic([](const TArray<FString>& Args, UWorld*) { Run(Args); }));
 }
 

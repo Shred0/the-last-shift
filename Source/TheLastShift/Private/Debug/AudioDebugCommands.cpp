@@ -14,7 +14,12 @@
 // tls.AudioTest menu [Quit] (MainMenu; PIE or a package; clears the save slot): the menu's music (once, looping, again
 // after a travel back), the text scenes' lines and their interruption, New game (the music fades as the opening scene
 // opens), the prologue's terminals, doors and hatches, the arrival's hatch and exit door, area 1 (no music), Continue and
-// the act selection (the music fades), the ending (no music under it, back after it).
+// the act selection (the music fades), the ending (no music under it, back after it). Brief 62: the paradise's ambience
+// (asked for once as New game's scene shows the white, at 0 and faded in to its volume over ParadiseAmbienceFadeInSeconds;
+// the first line FadeIn + PrologueFirstLineWaitSeconds after the white, the white alone halfway, the confirm key changing
+// nothing before it; cut at the interruption over ParadiseAmbienceCutSeconds; nothing in Prologue_Home), and on fixture
+// scenes named as the prologue's: the wait at 0, the fade-in at 0.5 s, a later line on white asking for nothing, the scene
+// skipped before and after its first line; no fixture scene of another name and no ending asks for it.
 // tls.Audio.Report logs the slots and the record; tls.Audio.Play <Slot> plays a slot; tls.Audio.Set changes a slot, the
 // hatches' pitch, the falloff and the music's fades for the session. Development builds only.
 
@@ -46,6 +51,14 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "Misc/App.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "HAL/FileManager.h"
+#include "Engine/GameViewportClient.h"
+#include "Widgets/SWindow.h"
+#include "ImageUtils.h"
+#include "UnrealClient.h"
 #include "Prologue/PrologueBriefingTerminal.h"
 #include "Prologue/PrologueDeparture.h"
 #include "Prologue/PrologueEntryDoor.h"
@@ -463,11 +476,28 @@ namespace AudioDebug
 		}
 	}
 
+	/**
+	 * Brief 62: the longest ordinary frame since the last reset (the two frames a time is judged within), and the frames longer
+	 * than the scene's clock counts in one step (0.25 s: the test's own shots), with the time they lost to it.
+	 */
+	static float GMaxDelta = 0.f;
+	static int32 GLongFrames = 0;
+	static float GLongExcess = 0.f;
+
 	static bool TickRun(float)
 	{
 		if (!GRun.bRunning)
 		{
 			return false;
+		}
+		if (const float Delta = static_cast<float>(FApp::GetDeltaTime()); Delta <= 0.25f)
+		{
+			GMaxDelta = FMath::Max(GMaxDelta, Delta);
+		}
+		else
+		{
+			++GLongFrames;
+			GLongExcess += Delta - 0.25f;
 		}
 		// Criterion 8: while the pause menu is open, nothing of the run asks for a sound.
 		if (const AStdPlayerController* C = StdPC(); C && C->IsPausedByMenu())
@@ -1452,6 +1482,8 @@ namespace AudioDebug
 			bool bCut = WantInterruptAt < 0 ? Cuts.Num() == 0 : Cuts.Num() == 1 && Cuts[0].Source.EndsWith(FString::Printf(TEXT("line %d"), WantInterruptAt));
 			Check(Lines.Num() == Voices.Num() && bCut, FString::Printf(TEXT("%s: one line sound for each of its %d lines, the interruption %s: %s"), *Label, Voices.Num(),
 				WantInterruptAt < 0 ? TEXT("never") : *FString::Printf(TEXT("once, at line %d"), WantInterruptAt), *Describe(Since())));
+			// Brief 62: the paradise's ambience is the prologue's scene's alone, whatever a scene's voices.
+			Check(SinceOf(EGameSound::ParadiseAmbience, true).Num() == 0, FString::Printf(TEXT("%s: not the prologue's scene: the paradise's ambience never asked for"), *Label));
 			return 0.2f;
 		}));
 	}
@@ -1470,8 +1502,16 @@ namespace AudioDebug
 	};
 	static FStaticSound GStatic;
 
+	/** Brief 62: the first line's wait as the settings had it, while a case sets it for the session. */
+	static TOptional<float> GSavedFirstLineWait;
+
 	static void RestoreStaticValues()
 	{
+		if (GSavedFirstLineWait.IsSet())
+		{
+			GetMutableDefault<UTheLastShiftSettings>()->PrologueFirstLineWaitSeconds = GSavedFirstLineWait.GetValue();
+			GSavedFirstLineWait.Reset();
+		}
 		if (GStatic.bSaved)
 		{
 			UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
@@ -1611,6 +1651,285 @@ namespace AudioDebug
 		}));
 	}
 
+	// --- Brief 62: the paradise's ambience and the first line's wait ---
+
+	struct FParadise
+	{
+		/** The real time of the ambience's ask (the white's appearance), and what was measured from it. */
+		double AskReal = 0.0;
+		float FadeIn = 0.f;
+		float Wait = 0.f;
+		float Volume = 1.f;
+		int32 AskIndex = INDEX_NONE;
+		int32 LinesBefore = 0;
+		bool bShotDone = false;
+		TWeakObjectPtr<URunTextSceneWidget> Screen;
+		/** The halfway shot's pixels. */
+		int32 Width = 0;
+		int32 Height = 0;
+		TArray<FColor> Pixels;
+		bool bPixels = false;
+	};
+	static FParadise GParadise;
+	static FDelegateHandle GParadisePixelsHandle;
+
+	static float TwoFrames() { return 2.f * FMath::Max(GMaxDelta, 1.f / 240.f) + 0.002f; }
+
+	static const FGameSoundRequest* LastOf(EGameSound Sound, bool bStop)
+	{
+		const UGameAudioSubsystem* A = Audio();
+		for (int32 I = A ? A->GetRecordEnd() - 1 : -1; A && I >= GRun.Mark; --I)
+		{
+			const FGameSoundRequest* R = A->GetRequest(I);
+			if (R && R->Sound == Sound && R->bStop == bStop)
+			{
+				return R;
+			}
+		}
+		return nullptr;
+	}
+
+	static int32 IndexOfFirst(EGameSound Sound, bool bStop)
+	{
+		const UGameAudioSubsystem* A = Audio();
+		for (int32 I = GRun.Mark; A && I < A->GetRecordEnd(); ++I)
+		{
+			const FGameSoundRequest* R = A->GetRequest(I);
+			if (R && R->Sound == Sound && R->bStop == bStop)
+			{
+				return I;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	static void HandleParadisePixels(int32 Width, int32 Height, const TArray<FColor>& Pixels)
+	{
+		UGameViewportClient::OnScreenshotCaptured().Remove(GParadisePixelsHandle);
+		GParadisePixelsHandle.Reset();
+		GParadise.Width = Width;
+		GParadise.Height = Height;
+		GParadise.Pixels = Pixels;
+		GParadise.bPixels = true;
+		TArray64<uint8> Png;
+		FImageUtils::PNGCompressImageArray(Width, Height, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), TEXT("Brief62"), TEXT("Prologue_WhiteHalfway.png")));
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+		FFileHelper::SaveArrayToFile(Png, *Path);
+		Note(FString::Printf(TEXT("shot saved (%d x %d): %s"), Width, Height, *Path));
+	}
+
+	/** Checks the ask just made (the white just shown): one request of the slot, looping, at level 0, the screen white and waiting. */
+	static void CheckAsk(const FString& Label, URunTextSceneWidget* Screen)
+	{
+		const UTheLastShiftSettings* Settings = UTheLastShiftSettings::Get();
+		const FGameAudio& A = Settings->Audio;
+		GParadise = FParadise();
+		GParadise.Screen = Screen;
+		GParadise.FadeIn = A.GetParadiseAmbienceFadeInSeconds();
+		GParadise.Wait = Settings->GetPrologueFirstLineWaitSeconds();
+		GParadise.Volume = A.GetVolume(EGameSound::ParadiseAmbience);
+		GParadise.AskIndex = IndexOfFirst(EGameSound::ParadiseAmbience, false);
+		const FGameSoundRequest* Ask = Audio()->GetRequest(GParadise.AskIndex);
+		GParadise.AskReal = Ask ? Ask->RealSeconds : Real();
+		GParadise.LinesBefore = Count(EGameSound::Line);
+		const float Level = Audio()->GetParadiseAmbienceLevel();
+		Check(SinceOf(EGameSound::ParadiseAmbience).Num() == 1 && Ask && Ask->bHadSound && !Ask->bInWorld && IsLooping(Audio()->GetParadiseAmbienceComponent()),
+			FString::Printf(TEXT("%s: the paradise's ambience asked for once, on its slot, the suit's, one looping sound (%s): %s"), *Label,
+				*DescribeLoop(Audio()->GetParadiseAmbienceComponent()), *Describe(SinceOf(EGameSound::ParadiseAmbience, true))));
+		FLinearColor Text, Back;
+		Settings->GetSceneVoiceColors(ESceneVoice::Paradise, Text, Back);
+		Check(Screen && Screen->IsWaitingForFirstLine() && Screen->GetCurrentIndex() == INDEX_NONE && Screen->GetShownBackgroundColor().Equals(Back, 0.01f)
+			&& Screen->GetVisibleText().IsEmpty() && GParadise.LinesBefore == 0,
+			FString::Printf(TEXT("%s: in the same frame the screen shows the paradise's white (%s), no line yet (index %d, text \"%s\", line sounds %d)"), *Label,
+				Screen ? *Screen->GetShownBackgroundColor().ToString() : TEXT("-"), Screen ? Screen->GetCurrentIndex() : -2, Screen ? *Screen->GetVisibleText() : TEXT(""),
+				GParadise.LinesBefore));
+		Check(Level <= 0.02f * GParadise.Volume, FString::Printf(TEXT("%s: its level at the ask %.4f (0; the slot's volume %.2f)"), *Label, Level, GParadise.Volume));
+		GMaxDelta = 0.f;
+		GLongFrames = 0;
+		GLongExcess = 0.f;
+	}
+
+	/** The fade-in on the audio's clock: about half at half the fade, the slot's volume once it is done. */
+	static void AddFadeIn(TArray<FStep>& S, const FString& Label)
+	{
+		S.Add(WaitFor(Label + TEXT(": half the fade-in"), []() { return Real() - GParadise.AskReal >= 0.5f * GParadise.FadeIn; }, 10.f, [Label]()
+		{
+			const double At = Real() - GParadise.AskReal;
+			const float Want = GParadise.Volume * FMath::Clamp(static_cast<float>(At) / FMath::Max(GParadise.FadeIn, 0.001f), 0.f, 1.f);
+			const float Level = Audio()->GetParadiseAmbienceLevel();
+			Check(GParadise.FadeIn <= 0.f || (FMath::Abs(Level - Want) <= 0.02f * GParadise.Volume && Level < GParadise.Volume && Audio()->IsParadiseAmbiencePlaying()),
+				FString::Printf(TEXT("%s: %.3f s after the ask (fade-in %.2f s) its level %.3f, linear (%.3f), playing %d"), *Label, At, GParadise.FadeIn, Level, Want,
+					Audio()->IsParadiseAmbiencePlaying() ? 1 : 0));
+			return 0.f;
+		}));
+		S.Add(WaitFor(Label + TEXT(": the fade-in done"), []() { return Real() - GParadise.AskReal >= GParadise.FadeIn; }, 10.f, [Label]()
+		{
+			const double At = Real() - GParadise.AskReal;
+			const float Level = Audio()->GetParadiseAmbienceLevel();
+			Check(FMath::IsNearlyEqual(Level, GParadise.Volume, 0.001f) && At <= GParadise.FadeIn + TwoFrames() && Audio()->IsParadiseAmbiencePlaying(),
+				FString::Printf(TEXT("%s: %.3f s after the ask (fade-in %.2f s, two frames %.3f s) at the slot's volume %.2f (level %.3f)"), *Label, At, GParadise.FadeIn, TwoFrames(),
+					GParadise.Volume, Level));
+			return 0.f;
+		}));
+	}
+
+	/** The first line: it starts FadeIn + Wait after the ask, within two frames, on the scene's own clock; its line sound with it. */
+	static void AddFirstLine(TArray<FStep>& S, const FString& Label)
+	{
+		S.Add(WaitFor(Label + TEXT(": the first line starts"), []() { const URunTextSceneWidget* Sc = GParadise.Screen.Get(); return Sc && Sc->GetCurrentIndex() == 0; }, 20.f, [Label]()
+		{
+			const URunTextSceneWidget* Sc = GParadise.Screen.Get();
+			const float Want = GParadise.FadeIn + GParadise.Wait;
+			const FGameSoundRequest* Line = Audio()->GetRequest(IndexOfFirst(EGameSound::Line, false));
+			const double LineAt = Line ? Line->RealSeconds - GParadise.AskReal : -1.0;
+			const float SceneClock = Sc ? Sc->GetFirstLineWaitElapsed() : -1.f;
+			// On the scene's own clock (the brief's), within two frames; in real time as well where the test made no frame of its
+			// own longer than the 0.25 s the scene's clock counts of one frame (a shot does: then real time is logged, not judged).
+			const bool bJudgeReal = GLongFrames == 0;
+			Check(Line && SceneClock >= Want - 0.001f && SceneClock - Want <= TwoFrames() && (!bJudgeReal || FMath::Abs(LineAt - Want) <= TwoFrames()),
+				FString::Printf(TEXT("%s: the first line starts %.3f s after the white on the scene's clock, FadeIn %.2f + wait %.2f = %.2f, within two frames (%.3f s); in real time %.3f s (%s); its line sound with it"),
+					*Label, SceneClock, GParadise.FadeIn, GParadise.Wait, Want, TwoFrames(), LineAt,
+					bJudgeReal ? TEXT("judged too") : *FString::Printf(TEXT("not judged: %d frame(s) of the test's own shot over 0.25 s"), GLongFrames)));
+			return 0.f;
+		}));
+	}
+
+	/** A fixture scene named as the prologue's (as an ending's text, so that it closes itself), over the main menu. */
+	static URunTextSceneWidget* OpenParadiseFixture(const TArray<ESceneVoice>& Voices)
+	{
+		TArray<FRunSceneLine> Lines;
+		for (int32 I = 0; I < Voices.Num(); ++I)
+		{
+			FRunSceneLine& Line = Lines.AddDefaulted_GetRef();
+			Line.RowName = *FString::Printf(TEXT("FxParadise_%d"), I + 1);
+			Line.Voice = Voices[I];
+			Line.Text = FString::Printf(TEXT("Fixture line %d of the paradise's scene."), I + 1);
+		}
+		UStdMainMenuWidget* Menu = MainMenu();
+		URunTextSceneWidget* Screen = Menu ? Cast<URunTextSceneWidget>(Menu->OpenChildScreen(URunTextSceneWidget::StaticClass())) : nullptr;
+		if (Screen)
+		{
+			Screen->Play(ERunSceneKind::EndingText, URunSceneSubsystem::PrologueScene(), Lines);
+		}
+		return Screen;
+	}
+
+	static void SetFirstLineWait(float Seconds)
+	{
+		UTheLastShiftSettings* Settings = GetMutableDefault<UTheLastShiftSettings>();
+		if (!GSavedFirstLineWait.IsSet())
+		{
+			GSavedFirstLineWait = Settings->PrologueFirstLineWaitSeconds;
+		}
+		Settings->PrologueFirstLineWaitSeconds = Seconds;
+	}
+
+	/** Its stop: one stop request, its fade, and the sound silent once the fade has passed. */
+	static void AddStopped(TArray<FStep>& S, const FString& Label, TFunction<float()> WantFade, const FString& Why)
+	{
+		S.Add(Do(Label + TEXT(": stopped"), [Label, WantFade, Why]()
+		{
+			const FGameSoundRequest* Stop = LastOf(EGameSound::ParadiseAmbience, true);
+			const float Fade = WantFade();
+			Check(Stop && !Audio()->IsParadiseAmbienceHeld() && Stop->Source.Contains(Why) && FMath::IsNearlyEqual(Audio()->GetParadiseAmbienceLastStopFade(), Fade, 0.0005f),
+				FString::Printf(TEXT("%s: the paradise's ambience stopped (%s) over %.2f s (want %.2f): %s"), *Label, *Why, Audio()->GetParadiseAmbienceLastStopFade(), Fade,
+					Stop ? *DescribeRequest(*Stop) : TEXT("no stop")));
+			return Fade + 0.25f;
+		}));
+		S.Add(Do(Label + TEXT(": silent after its fade"), [Label]()
+		{
+			Check(!Audio()->IsParadiseAmbiencePlaying() && Audio()->GetParadiseAmbienceLevel() == 0.f && SinceOf(EGameSound::ParadiseAmbience).Num() == 1,
+				FString::Printf(TEXT("%s: silent once its fade has passed, asked for once"), *Label));
+			return 0.f;
+		}));
+	}
+
+	static void AddParadiseFixtures(TArray<FStep>& S)
+	{
+		// The wait at 0 for the session: the first line once the fade-in is done; then skipped after its first line.
+		S.Add(Do(TEXT("paradise, wait 0: open"), []()
+		{
+			SetFirstLineWait(0.f);
+			MarkRecord();
+			URunTextSceneWidget* Screen = OpenParadiseFixture({ ESceneVoice::Paradise, ESceneVoice::Paradise, ESceneVoice::HomeAI });
+			CheckAsk(TEXT("paradise, wait 0"), Screen);
+			return Screen ? 0.f : -1.f;
+		}));
+		AddFirstLine(S, TEXT("paradise, wait 0"));
+		S.Add(Do(TEXT("paradise, wait 0: skipped after its first line"), []()
+		{
+			if (URunTextSceneWidget* Sc = GParadise.Screen.Get())
+			{
+				Sc->Skip();
+			}
+			return 0.f;
+		}));
+		AddStopped(S, TEXT("paradise, wait 0, skipped after its first line"), []() { return UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceFadeOutSeconds(); }, TEXT("skipped"));
+		S.Add(WaitFor(TEXT("paradise, wait 0: closed"), []() { return InMenu(); }, 10.f, []() { RestoreStaticValues(); return 0.2f; }));
+
+		// The fade-in at 0.5 s for the session: the wait still its own number after it; the cut, then a line on white asks for nothing.
+		S.Add(Do(TEXT("paradise, fade-in 0.5: open"), []()
+		{
+			MutableAudio().ParadiseAmbienceFadeInSeconds = 0.5f;
+			MarkRecord();
+			URunTextSceneWidget* Screen = OpenParadiseFixture({ ESceneVoice::Paradise, ESceneVoice::HomeAI, ESceneVoice::Paradise, ESceneVoice::HomeAI });
+			CheckAsk(TEXT("paradise, fade-in 0.5"), Screen);
+			return Screen ? 0.f : -1.f;
+		}));
+		AddFadeIn(S, TEXT("paradise, fade-in 0.5"));
+		AddFirstLine(S, TEXT("paradise, fade-in 0.5"));
+		S.Add(WaitFor(TEXT("paradise, fade-in 0.5: read through"), []()
+		{
+			if (URunTextSceneWidget* Sc = TopScene())
+			{
+				Sc->Confirm();
+				return false;
+			}
+			return InMenu();
+		}, 30.f, []()
+		{
+			const int32 Cut = IndexOfFirst(EGameSound::ParadiseAmbience, true);
+			const int32 Noise = IndexOfFirst(EGameSound::Interruption, false);
+			const FGameSoundRequest* CutR = Audio()->GetRequest(Cut);
+			const FGameSoundRequest* NoiseR = Audio()->GetRequest(Noise);
+			Check(CutR && NoiseR && Cut + 1 == Noise && NoiseR->RealSeconds - CutR->RealSeconds <= TwoFrames() * 0.5f && CutR->Source.Contains(TEXT("cuts it")),
+				FString::Printf(TEXT("paradise, fade-in 0.5: stopped at the interruption's noise, the request just before it (%.4f s apart): %s"),
+					CutR && NoiseR ? NoiseR->RealSeconds - CutR->RealSeconds : -1.0, *Describe(Since())));
+			Check(FMath::IsNearlyEqual(Audio()->GetParadiseAmbienceLastStopFade(), UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceCutSeconds(), 0.0005f),
+				FString::Printf(TEXT("paradise, fade-in 0.5: its cut over ParadiseAmbienceCutSeconds (%.3f s)"), Audio()->GetParadiseAmbienceLastStopFade()));
+			Check(SinceOf(EGameSound::ParadiseAmbience).Num() == 1 && Count(EGameSound::Line) == 4 && !Audio()->IsParadiseAmbiencePlaying(),
+				FString::Printf(TEXT("paradise, fade-in 0.5: the line on white after the cut asks for nothing (asked for %d time(s), %d line sounds, playing %d)"),
+					SinceOf(EGameSound::ParadiseAmbience).Num(), Count(EGameSound::Line), Audio()->IsParadiseAmbiencePlaying() ? 1 : 0));
+			MutableAudio().ParadiseAmbienceFadeInSeconds = GSavedAudio.IsSet() ? GSavedAudio.GetValue().ParadiseAmbienceFadeInSeconds : 1.5f;
+			return 0.2f;
+		}));
+
+		// Skipped before its first line: the scene ends, the ambience with it; the first line never starts.
+		S.Add(Do(TEXT("paradise, skipped before its first line: open"), []()
+		{
+			MarkRecord();
+			URunTextSceneWidget* Screen = OpenParadiseFixture({ ESceneVoice::Paradise, ESceneVoice::HomeAI });
+			CheckAsk(TEXT("paradise, skipped before its first line"), Screen);
+			return Screen ? 0.5f * GParadise.FadeIn : -1.f;
+		}));
+		S.Add(Do(TEXT("paradise, skipped before its first line: back"), []()
+		{
+			if (URunTextSceneWidget* Sc = GParadise.Screen.Get())
+			{
+				Check(Sc->IsWaitingForFirstLine(), TEXT("paradise, skipped before its first line: still waiting for it at the skip"));
+				Sc->Skip();
+			}
+			return 0.f;
+		}));
+		AddStopped(S, TEXT("paradise, skipped before its first line"), []() { return UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceFadeOutSeconds(); }, TEXT("skipped"));
+		S.Add(WaitFor(TEXT("paradise, skipped before its first line: closed"), []() { return InMenu(); }, 10.f, []()
+		{
+			Check(Count(EGameSound::Line) == 0, FString::Printf(TEXT("paradise, skipped before its first line: its first line never started (%d line sounds)"), Count(EGameSound::Line)));
+			return 0.2f;
+		}));
+	}
+
 	static void AddMenu(TArray<FStep>& S)
 	{
 		S.Add(WaitFor(TEXT("setup: the main menu"), []() { return InMenu() && Audio(); }, 30.f, []()
@@ -1658,6 +1977,9 @@ namespace AudioDebug
 		AddStaticSound(S, TEXT("static, 1 s and 1 s for the session"), 1.f, 1.f, false);
 		AddStaticSound(S, TEXT("static, the scene skipped"), -1.f, -1.f, true);
 
+		// --- Brief 62: the paradise's ambience on fixture scenes named as the prologue's ---
+		AddParadiseFixtures(S);
+
 		// --- New game: the music fades as the opening scene opens; the scene's lines and its interruption ---
 		S.Add(Do(TEXT("new game: New game"), []()
 		{
@@ -1666,6 +1988,12 @@ namespace AudioDebug
 			MarkRecord();
 			Check(TimeStateDebug::ClickMainMenuButton(W(), TEXT("Button_NewGame"), false) && TopScene() && TopScene()->GetKind() == ERunSceneKind::Prologue,
 				TEXT("new game: New game opens the opening scene"));
+			// Brief 62: the white and the ambience's ask, in the click's frame.
+			CheckAsk(TEXT("new game"), TopScene());
+			const FGameSoundRequest* MusicOff = LastOf(EGameSound::MenuMusic, true);
+			Check(MusicOff && MusicOff->RealSeconds - GParadise.AskReal <= TwoFrames(),
+				FString::Printf(TEXT("new game: the menu's music fades out (%.1f s) as the ambience fades in (%.1f s), from the same frame: the two never at full level together"),
+					UTheLastShiftSettings::Get()->Audio.GetMusicFadeOutSeconds(), GParadise.FadeIn));
 			return 0.1f;
 		}));
 		S.Add(Do(TEXT("new game: the music"), []()
@@ -1674,6 +2002,67 @@ namespace AudioDebug
 			GRun.LinesBeforeScene = TopScene() ? TopScene()->GetLines().Num() : 0;
 			return 0.f;
 		}));
+		AddFadeIn(S, TEXT("new game"));
+		S.Add(WaitFor(TEXT("new game: halfway to the first line"), []() { return Real() - GParadise.AskReal >= 0.5f * (GParadise.FadeIn + GParadise.Wait); }, 10.f, []()
+		{
+			URunTextSceneWidget* Sc = GParadise.Screen.Get();
+			Check(Sc && Sc->IsWaitingForFirstLine() && Sc->GetCurrentIndex() == INDEX_NONE && Sc->GetVisibleText().IsEmpty() && !Sc->AreControlsShown(),
+				FString::Printf(TEXT("new game: halfway (%.2f s) the white alone: no line, no text, no controls"), Real() - GParadise.AskReal));
+			GParadise.bPixels = false;
+			if (!GParadisePixelsHandle.IsValid())
+			{
+				GParadisePixelsHandle = UGameViewportClient::OnScreenshotCaptured().AddStatic(&HandleParadisePixels);
+			}
+			FScreenshotRequest::RequestScreenshot(FString(), true, false);
+			// The key that goes on, pressed before the line starts (and a confirm as a click would): nothing changes.
+			const bool bHandled = SendKey(EKeys::Enter);
+			if (Sc)
+			{
+				Sc->Confirm();
+			}
+			Check(Sc && Sc->IsWaitingForFirstLine() && Sc->GetCurrentIndex() == INDEX_NONE && !Sc->IsFinished() && Count(EGameSound::Line) == 0,
+				FString::Printf(TEXT("new game: the confirm key (handled %d) and a confirm before the first line change nothing (index %d, waiting %d)"), bHandled ? 1 : 0,
+					Sc ? Sc->GetCurrentIndex() : -2, Sc && Sc->IsWaitingForFirstLine() ? 1 : 0));
+			return 0.f;
+		}));
+		S.Add(WaitFor(TEXT("new game: the halfway shot"), []() { return GParadise.bPixels; }, 5.f, []()
+		{
+			// The scene's own screen inside the shot (a shot of a floating PIE window holds its title bar and frame too).
+			FIntRect Rect(0, 0, GParadise.Width, GParadise.Height);
+			if (const URunTextSceneWidget* Sc = GParadise.Screen.Get())
+			{
+				const FGeometry& Geo = Sc->GetCachedGeometry();
+				FVector2D Pos = Geo.GetAbsolutePosition();
+				const FVector2D Size = Geo.GetAbsoluteSize();
+				if (GEngine && GEngine->GameViewport)
+				{
+					if (const TSharedPtr<SWindow> Window = GEngine->GameViewport->GetWindow())
+					{
+						Pos -= Window->GetPositionInScreen();
+					}
+				}
+				Rect = FIntRect(FMath::Clamp(FMath::CeilToInt(Pos.X), 0, GParadise.Width), FMath::Clamp(FMath::CeilToInt(Pos.Y), 0, GParadise.Height),
+					FMath::Clamp(FMath::FloorToInt(Pos.X + Size.X), 0, GParadise.Width), FMath::Clamp(FMath::FloorToInt(Pos.Y + Size.Y), 0, GParadise.Height));
+			}
+			int32 White = 0;
+			int32 Dark = 0;
+			int32 N = 0;
+			for (int32 Y = Rect.Min.Y; Y < Rect.Max.Y; ++Y)
+			{
+				for (int32 X = Rect.Min.X; X < Rect.Max.X; ++X)
+				{
+					const FColor& C = GParadise.Pixels[Y * GParadise.Width + X];
+					White += FMath::Min3(C.R, C.G, C.B) >= 235 ? 1 : 0;
+					Dark += FMath::Max3(C.R, C.G, C.B) < 200 ? 1 : 0;
+					++N;
+				}
+			}
+			Check(N > 0 && White >= N * 0.99 && Dark == 0,
+				FString::Printf(TEXT("new game: the shot halfway is the white with no glyph (the scene's screen, %d x %d at %d,%d of the %d x %d shot: %.2f%% white, %d dark pixels)"),
+					Rect.Width(), Rect.Height(), Rect.Min.X, Rect.Min.Y, GParadise.Width, GParadise.Height, 100.0 * White / FMath::Max(N, 1), Dark));
+			return 0.f;
+		}));
+		AddFirstLine(S, TEXT("new game"));
 		S.Add(WaitFor(TEXT("new game: the opening scene read through"), []()
 		{
 			if (URunTextSceneWidget* Scene = TopScene())
@@ -1688,6 +2077,16 @@ namespace AudioDebug
 			Check(Lines.Num() == GRun.LinesBeforeScene && Cuts.Num() == 1 && Cuts[0].Source.EndsWith(TEXT("line 3")),
 				FString::Printf(TEXT("new game: the opening scene: one line sound for each of its %d lines and the interruption once, at its cut from white to black (line 3): %s"),
 					GRun.LinesBeforeScene, *Describe(Since())));
+			// Brief 62: the static cuts the ambience, at the instant its noise is asked for.
+			const int32 Cut = IndexOfFirst(EGameSound::ParadiseAmbience, true);
+			const int32 Noise = IndexOfFirst(EGameSound::Interruption, false);
+			const FGameSoundRequest* CutR = Audio()->GetRequest(Cut);
+			const FGameSoundRequest* NoiseR = Audio()->GetRequest(Noise);
+			Check(CutR && NoiseR && Cut + 1 == Noise && NoiseR->RealSeconds - CutR->RealSeconds <= TwoFrames() * 0.5f && CutR->Source.Contains(TEXT("cuts it"))
+				&& FMath::IsNearlyEqual(Audio()->GetParadiseAmbienceLastStopFade(), UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceCutSeconds(), 0.0005f)
+				&& SinceOf(EGameSound::ParadiseAmbience).Num() == 1,
+				FString::Printf(TEXT("new game: the paradise's ambience asked for once and stopped at the interruption's noise (%.4f s before it) over ParadiseAmbienceCutSeconds (%.3f s): %s"),
+					CutR && NoiseR ? NoiseR->RealSeconds - CutR->RealSeconds : -1.0, Audio()->GetParadiseAmbienceLastStopFade(), *Describe(SinceOf(EGameSound::ParadiseAmbience, true))));
 			MarkRecord();
 			return 0.f;
 		}));
@@ -1696,6 +2095,8 @@ namespace AudioDebug
 		S.Add(WaitFor(TEXT("home: in Prologue_Home"), []() { return Stage() == 1 && Pawn() && !Transitioning() && First<APrologueDeparture>(); }, 90.f, []()
 		{
 			CheckNoMusic(TEXT("home"));
+			Check(!Audio()->IsParadiseAmbienceHeld() && !Audio()->IsParadiseAmbiencePlaying() && SinceOf(EGameSound::ParadiseAmbience).Num() == 0,
+				TEXT("home: Prologue_Home begun, the paradise's ambience plays nothing"));
 			return 0.5f;
 		}));
 		S.Add(Do(TEXT("home: the first terminal"), []()
@@ -1920,6 +2321,8 @@ namespace AudioDebug
 		{
 			const TArray<FGameSoundRequest> Lines = SinceOf(EGameSound::Line);
 			Check(Lines.Num() >= 1 && Count(EGameSound::Interruption) == 0, FString::Printf(TEXT("ending: one line sound for its text, no interruption: %s"), *Describe(Lines)));
+			// Brief 62: an ending's scene asks for nothing on the paradise's slot.
+			Check(SinceOf(EGameSound::ParadiseAmbience, true).Num() == 0, TEXT("ending: its scene asks for nothing on the paradise's ambience's slot"));
 			CheckMusicOnce(TEXT("ending: back in the menu after it"));
 			return 0.f;
 		}));

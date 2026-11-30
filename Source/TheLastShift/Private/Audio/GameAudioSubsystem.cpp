@@ -49,6 +49,7 @@ const FGameSoundSlot* FGameAudio::FindEffect(EGameSound Sound) const
 	case EGameSound::Interruption: return &Interruption;
 	case EGameSound::ChamberHum: return &ChamberHum;
 	case EGameSound::Step: return &Step;
+	case EGameSound::ParadiseAmbience: return &ParadiseAmbience;
 	// Brief 54: the creaks are three sounds with one volume (CreakVolume): no slot of their own.
 	default: return nullptr;
 	}
@@ -142,6 +143,8 @@ void UGameAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		Scenes->OnSceneLineStarted.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleSceneLineStarted);
 		Scenes->OnSceneScreenChanged.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleSceneScreenChanged);
+		Scenes->OnSceneWhiteShown.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleSceneWhiteShown);
+		Scenes->OnSceneFinished.AddUniqueDynamic(this, &UGameAudioSubsystem::HandleSceneFinished);
 	}
 	if (UStdFlowSubsystem* Flow = GetGameInstance()->GetSubsystem<UStdFlowSubsystem>())
 	{
@@ -157,6 +160,12 @@ void UGameAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UGameAudioSubsystem::Deinitialize()
 {
 	ReleaseInterruption(TEXT("the game instance ends"));
+	ReleaseParadiseAmbience(0.f, TEXT("the game instance ends"));
+	if (AmbienceTicker.IsValid())
+	{
+		FTSTicker::RemoveTicker(AmbienceTicker);
+		AmbienceTicker.Reset();
+	}
 	StopHum(TEXT("the game instance ends"));
 	if (CreakTicker.IsValid())
 	{
@@ -251,6 +260,16 @@ void UGameAudioSubsystem::HandleWorldCleanup(UWorld* World, bool bSessionEnded, 
 	CreakPrevRunSeconds = -1.0;
 	StepTravelCm = 0.f;
 	LastWalkFrame = 0;
+	// Brief 62: nothing of the paradise's ambience outlives its world (it is never heard in the map that follows).
+	if (bAmbienceHeld && (!AmbienceSound || AmbienceSound->GetWorld() == World))
+	{
+		ReleaseParadiseAmbience(0.f, TEXT("its world ends"));
+	}
+	if (UAudioComponent* Fading = AmbienceFading.Get(); Fading && Fading->GetWorld() == World)
+	{
+		Fading->Stop();
+		AmbienceFading.Reset();
+	}
 	if ((HumSound && HumSound->GetWorld() == World) || (HumBattery.IsValid() && HumBattery->GetWorld() == World))
 	{
 		StopHum(TEXT("the hall's map ends"));
@@ -940,6 +959,8 @@ void UGameAudioSubsystem::HandleSceneLineStarted(FName Scene, int32 Index, EScen
 {
 	// The rule of the interruption is RunScenes' (the static at the cut follows the same one).
 	const bool bWhite = RunScenes::IsOnWhite(Voice);
+	const URunSceneSubsystem* Scenes = GetGameInstance()->GetSubsystem<URunSceneSubsystem>();
+	UStdTextSceneWidget* Screen = Scenes ? Scenes->GetLineScreen() : nullptr;
 	if (Index == 0 || Scene != SceneName)
 	{
 		// A new scene: nothing before its first line.
@@ -949,9 +970,19 @@ void UGameAudioSubsystem::HandleSceneLineStarted(FName Scene, int32 Index, EScen
 	else if (bSceneLastWhite && !bWhite && !bSceneInterrupted)
 	{
 		bSceneInterrupted = true;
+		// Brief 62: the static cuts the paradise's ambience, at the instant its noise is asked for (just before it).
+		if (bAmbienceHeld)
+		{
+			ReleaseParadiseAmbience(UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceCutSeconds(), TEXT("the interruption's static cuts it"));
+		}
 		// Brief 35: held with the static the line's screen shows at this cut (RunScenes::IsInterruptionLine decides both).
-		const URunSceneSubsystem* Scenes = GetGameInstance()->GetSubsystem<URunSceneSubsystem>();
-		HoldInterruption(Scenes ? Scenes->GetLineScreen() : nullptr, Index, FString::Printf(TEXT("scene %s line %d"), *Scene.ToString(), Index + 1));
+		HoldInterruption(Screen, Index, FString::Printf(TEXT("scene %s line %d"), *Scene.ToString(), Index + 1));
+	}
+	// Brief 62: a line of the prologue's scene on the white, with no ambience asked for under its screen yet (the scene did
+	// not wait for it): the white shows now. Under the same screen it is never asked for again, after the cut included.
+	if (bWhite && RunScenes::IsPrologueScene(Scene) && !bSceneInterrupted && !bAmbienceHeld && Screen && AmbienceDoneScreen.Get() != Screen)
+	{
+		StartParadiseAmbience(Screen, FString::Printf(TEXT("scene %s line %d on the white"), *Scene.ToString(), Index + 1));
 	}
 	bSceneLastWhite = bWhite;
 	PlaySound(EGameSound::Line, FString::Printf(TEXT("scene %s line %d %s"), *Scene.ToString(), Index + 1, LexToString(Voice)));
@@ -963,6 +994,10 @@ void UGameAudioSubsystem::HandleSceneScreenChanged(FName Scene, bool bOpen)
 	{
 		ReleaseInterruption(TEXT("the scene's screen closed"));
 	}
+	if (!bOpen && bAmbienceHeld && (!AmbienceScreen.IsValid() || (!AmbienceScreen->IsInViewport() && !AmbienceScreen->GetParent())))
+	{
+		ReleaseParadiseAmbience(UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceFadeOutSeconds(), TEXT("its scene's screen closed"));
+	}
 	UpdateMusic(bOpen ? TEXT("a scene's screen opened") : TEXT("a scene's screen closed"));
 }
 
@@ -973,6 +1008,159 @@ void UGameAudioSubsystem::HandleFlowStateChanged(EStdFlowState NewState)
 		bLeavingMenu = true;
 		UpdateMusic(TEXT("a travel leaves the main menu"));
 	}
+}
+
+// --- Brief 62: the paradise's ambience ---
+
+void UGameAudioSubsystem::HandleSceneWhiteShown(FName Scene, UStdTextSceneWidget* Screen)
+{
+	if (RunScenes::IsPrologueScene(Scene) && Screen && AmbienceDoneScreen.Get() != Screen)
+	{
+		// A new scene's screen: what the line rule remembers of the last one does not carry over.
+		SceneName = Scene;
+		bSceneInterrupted = false;
+		bSceneLastWhite = true;
+		StartParadiseAmbience(Screen, FString::Printf(TEXT("scene %s: the white before its first line"), *Scene.ToString()));
+	}
+}
+
+void UGameAudioSubsystem::HandleSceneFinished(FName Scene, UStdTextSceneWidget* Screen, bool bSkipped)
+{
+	if (bAmbienceHeld && Screen && Screen == AmbienceScreen.Get())
+	{
+		ReleaseParadiseAmbience(UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceFadeOutSeconds(),
+			bSkipped ? TEXT("its scene was skipped") : TEXT("its scene was read through"));
+	}
+}
+
+void UGameAudioSubsystem::StartParadiseAmbience(UStdTextSceneWidget* Screen, const FString& Source)
+{
+	if (bAmbienceHeld)
+	{
+		ReleaseParadiseAmbience(0.f, TEXT("a new scene's white"));
+	}
+	const FGameAudio& Audio = UTheLastShiftSettings::Get()->Audio;
+	FGameSoundRequest& Request = AddRequest(EGameSound::ParadiseAmbience, Source);
+	Request.Volume = Audio.GetVolume(EGameSound::ParadiseAmbience);
+	USoundBase* Asset = Audio.GetSound(EGameSound::ParadiseAmbience).LoadSynchronous();
+	Request.bHadSound = Asset != nullptr;
+	UWorld* World = CurrentWorld();
+	++AmbienceStarts;
+	AmbienceScreen = Screen;
+	AmbienceDoneScreen = Screen;
+	AmbienceVolume = Request.Volume;
+	AmbienceFadeIn = Audio.GetParadiseAmbienceFadeInSeconds();
+	AmbienceStartReal = FPlatformTime::Seconds();
+	AmbienceStopFade = 0.f;
+	bAmbienceHeld = true;
+	if (!AmbienceTicker.IsValid())
+	{
+		AmbienceTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UGameAudioSubsystem::TickParadiseAmbience));
+	}
+	UE_LOG(LogGameAudio, Log, TEXT("Audio: the paradise's ambience (%s), volume %.2f, faded in over %.2f s%s."), *Source, AmbienceVolume, AmbienceFadeIn,
+		Asset ? TEXT("") : TEXT(", empty slot"));
+	if (!Asset || !World)
+	{
+		// An empty slot: nothing plays, and that is not an error; the scene goes on as with it.
+		return;
+	}
+	FAudioDevice::FCreateComponentParams Params(World);
+	Params.bPlay = false;
+	Params.bAutoDestroy = false;
+	UAudioComponent* Component = FAudioDevice::CreateComponent(Asset, Params);
+	if (!Component)
+	{
+		return;
+	}
+	// The suit's (the scene's, not a place's): the same wherever the player stands, in the interruption's sound class.
+	Component->SoundClassOverride = GameAudio::SfxClass();
+	Component->bAllowSpatialization = false;
+	Component->bIsUISound = false;
+	Component->SetVolumeMultiplier(AmbienceVolume);
+	Component->SetPitchMultiplier(1.f);
+	AmbienceSound = Component;
+	if (AmbienceFadeIn > 0.f)
+	{
+		// From 0 at the ask to the slot's volume, linearly.
+		Component->FadeIn(AmbienceFadeIn, 1.f, 0.f, EAudioFaderCurve::Linear);
+	}
+	else
+	{
+		Component->Play();
+	}
+}
+
+bool UGameAudioSubsystem::TickParadiseAmbience(float DeltaSeconds)
+{
+	if (bAmbienceHeld)
+	{
+		// Its screen gone with no word of its end (a world torn down, a screen removed): it stops as with its scene.
+		UStdTextSceneWidget* Screen = AmbienceScreen.Get();
+		if (!Screen || (!Screen->IsInViewport() && !Screen->GetParent()))
+		{
+			ReleaseParadiseAmbience(UTheLastShiftSettings::Get()->Audio.GetParadiseAmbienceFadeOutSeconds(), TEXT("its scene's screen is gone"));
+		}
+		return true;
+	}
+	if (!AmbienceFading.IsValid() || !AmbienceFading->IsPlaying())
+	{
+		AmbienceFading.Reset();
+		AmbienceTicker.Reset();
+		return false;
+	}
+	return true;
+}
+
+float UGameAudioSubsystem::GetParadiseAmbienceLevel() const
+{
+	const double Now = FPlatformTime::Seconds();
+	if (bAmbienceHeld)
+	{
+		const double Share = AmbienceFadeIn > 0.f ? FMath::Clamp((Now - AmbienceStartReal) / AmbienceFadeIn, 0.0, 1.0) : 1.0;
+		return AmbienceVolume * static_cast<float>(Share);
+	}
+	if (AmbienceStopFade > 0.f && Now - AmbienceStopReal < AmbienceStopFade)
+	{
+		return AmbienceLevelAtStop * static_cast<float>(1.0 - (Now - AmbienceStopReal) / AmbienceStopFade);
+	}
+	return 0.f;
+}
+
+bool UGameAudioSubsystem::IsParadiseAmbiencePlaying() const
+{
+	return (AmbienceSound && AmbienceSound->IsPlaying()) || (AmbienceFading.IsValid() && AmbienceFading->IsPlaying());
+}
+
+void UGameAudioSubsystem::ReleaseParadiseAmbience(float FadeSeconds, const TCHAR* Why)
+{
+	if (!bAmbienceHeld)
+	{
+		return;
+	}
+	AmbienceLevelAtStop = GetParadiseAmbienceLevel();
+	bAmbienceHeld = false;
+	AmbienceStopReal = FPlatformTime::Seconds();
+	AmbienceStopFade = FMath::Max(FadeSeconds, 0.f);
+	FGameSoundRequest& Request = AddRequest(EGameSound::ParadiseAmbience, FString::Printf(TEXT("paradise ambience: %s (fade %.2f s)"), Why, AmbienceStopFade));
+	Request.bStop = true;
+	Request.Volume = AmbienceLevelAtStop;
+	Request.bHadSound = AmbienceSound != nullptr;
+	if (UAudioComponent* Component = AmbienceSound.Get())
+	{
+		Component->bAutoDestroy = true;
+		if (AmbienceStopFade > 0.f && Component->IsPlaying())
+		{
+			Component->FadeOut(AmbienceStopFade, 0.f, EAudioFaderCurve::Linear);
+			AmbienceFading = Component;
+		}
+		else
+		{
+			Component->Stop();
+		}
+	}
+	AmbienceSound = nullptr;
+	AmbienceScreen.Reset();
+	UE_LOG(LogGameAudio, Log, TEXT("Audio: the paradise's ambience stops: %s (from level %.2f over %.2f s)."), Why, AmbienceLevelAtStop, AmbienceStopFade);
 }
 
 // --- Brief 35: the interruption's noise, held with the static ---
