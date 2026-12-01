@@ -16,6 +16,8 @@
 #include "Run/RunSceneSubsystem.h"
 #include "Run/RunSubsystem.h"
 #include "Run/TheLastShiftSettings.h"
+#include "Settings/StdProjectSettings.h"
+#include "UI/StdCreditsWidget.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RunMainMenuWidget)
 
@@ -42,6 +44,12 @@ void URunMainMenuWidget::NativeOnInitialized()
 	RefreshEntries();
 	// StdCore binds Settings, Credits and Quit, sets the title and the version, and the default focus.
 	Super::NativeOnInitialized();
+	// StdCore's Credits entry opens its screen with StdCore's text: the game opens the same screen and gives it its credits.
+	if (Button_Credits)
+	{
+		Button_Credits->OnClicked.Clear();
+		Button_Credits->OnClicked.AddUniqueDynamic(this, &URunMainMenuWidget::HandleOpenCredits);
+	}
 }
 
 UButton* URunMainMenuWidget::AddButton(UVerticalBox* Box, const TCHAR* Name, const FText& Label, bool bLast)
@@ -226,6 +234,40 @@ void URunMainMenuWidget::HandleNewGameClicked()
 	if (URunSubsystem* Run = URunSubsystem::Get(this))
 	{
 		Run->StartNewGame();
+	}
+}
+
+void URunMainMenuWidget::HandleOpenCredits()
+{
+	// The credits: UI text of the game, one owner. StdCore's screen wraps a line too long and scrolls a text too tall.
+	static const FText CreditsText = LOCTEXT("Credits",
+		"THE LAST SHIFT\n"
+		"\n"
+		"Made for Game Off 2026 by:\n"
+		"oskare - design, direction, development, sound\n"
+		"glynnorin - narrative, sound\n"
+		"\n"
+		"Engine: Unreal Engine 5.8.\n"
+		"Models: made for the game in Blender.\n"
+		"Textures: Metal Plate, Green Metal Rust and Metal Plate 02 from Poly Haven (CC0). Everything else is procedural.\n"
+		"Font: Droid Sans Mono, as shipped with Unreal Engine (Apache License 2.0).\n"
+		"Sound: synthesised for the game; no third-party samples.\n"
+		"\n"
+		"The Last Shift uses the Unreal Engine. Unreal is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.\n"
+		"Unreal Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.");
+
+	const UStdProjectSettings* Settings = UStdProjectSettings::Get();
+	UStdScreenWidget* Credits = OpenChildScreen(StdSettings::LoadClass(Settings->CreditsWidgetClass, TEXT("CreditsWidgetClass"), StdCoreDefaults::CreditsWidget));
+	// The player scrolls the credits (the mouse wheel over them, or their scroll bar): StdCore's automatic scrolling is off
+	// (its ScrollSpeed, 0 = off).
+	if (FFloatProperty* ScrollSpeed = Credits ? FindFProperty<FFloatProperty>(Credits->GetClass(), TEXT("ScrollSpeed")) : nullptr)
+	{
+		ScrollSpeed->SetPropertyValue_InContainer(Credits, 0.f);
+	}
+	if (UTextBlock* Text = Credits ? Cast<UTextBlock>(Credits->GetWidgetFromName(TEXT("Text_Credits"))) : nullptr)
+	{
+		Text->SetAutoWrapText(true);
+		Text->SetText(CreditsText);
 	}
 }
 

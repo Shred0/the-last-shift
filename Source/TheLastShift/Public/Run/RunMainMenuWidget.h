@@ -68,4 +68,8 @@ private:
 
 	UFUNCTION()
 	void HandleNewGameClicked();
+
+	/** Opens StdCore's Credits screen (its CreditsWidgetClass setting) and gives its Text_Credits the game's credits. */
+	UFUNCTION()
+	void HandleOpenCredits();
 };
